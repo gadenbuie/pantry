@@ -369,7 +369,7 @@
       box-shadow: 0 5px 14px rgba(27, 79, 114, 0.13);
     }
     .pantry-sticky .header-actions .icon-btn:hover:active {
-      transform: translateY(1px) scale(0.88);
+      transform: translateY(2px) scale(0.88);
       box-shadow: 0 1px 3px rgba(27, 79, 114, 0.12), inset 0 2px 4px rgba(27, 79, 114, 0.16);
     }
   }
