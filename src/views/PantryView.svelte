@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { pantry } from '../lib/store';
   import { DATA_PROFILE } from '../lib/profile';
   import { toasts } from '../lib/toast';
@@ -19,6 +20,20 @@
   let sort: PantrySort = 'name';
   let showShoppingList = false;
   let searchInput: HTMLInputElement;
+  let stickySentinel: HTMLDivElement;
+  let stickyControlsActive = false;
+
+  onMount(() => {
+    if (!stickySentinel) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        stickyControlsActive = !entry.isIntersecting;
+      },
+      { threshold: 0, rootMargin: '-1px 0px 0px 0px' }
+    );
+    observer.observe(stickySentinel);
+    return () => observer.disconnect();
+  });
 
   $: allCount = $pantry.items.length;
   $: outCount = $pantry.items.filter((item) => stockStatus(item) === 'out').length;
@@ -44,25 +59,50 @@
 </script>
 
 <div class="page pantry-page">
-  <header class="sticky-page-header">
-    <div class="header-title">
-      <h1>Pantry</h1>
-    </div>
-    <div class="header-actions">
-      <button type="button" class="icon-btn outlined cart-btn" aria-label={needCount > 0 ? `Open shopping list, ${needCount} items need restocking` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
-        <Icon name="cart" size={20} />
-        {#if needCount > 0}
-          <span class="cart-badge" aria-hidden="true">{needCount > 99 ? '99+' : needCount}</span>
-        {/if}
-      </button>
-      <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
-        <Icon name="plus" size={21} />
-      </button>
-      <button type="button" class="icon-btn outlined" aria-label="Settings and backup" on:click={onOpenSettings}>
-        <Icon name="settings" size={20} />
-      </button>
-    </div>
-  </header>
+  <div class="sticky-sentinel" bind:this={stickySentinel} aria-hidden="true"></div>
+  <div class="pantry-sticky" class:is-stuck={stickyControlsActive}>
+    <header class="sticky-page-header">
+      <div class="header-title">
+        <h1>Pantry</h1>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
+          <Icon name="plus" size={21} />
+        </button>
+        <button type="button" class="icon-btn outlined cart-btn" aria-label={needCount > 0 ? `Open shopping list, ${needCount} items need restocking` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
+          <Icon name="cart" size={20} />
+          {#if needCount > 0}
+            <span class="cart-badge" aria-hidden="true">{needCount > 99 ? '99+' : needCount}</span>
+          {/if}
+        </button>
+        <button type="button" class="icon-btn outlined" aria-label="Settings and backup" on:click={onOpenSettings}>
+          <Icon name="settings" size={20} />
+        </button>
+      </div>
+    </header>
+
+    {#if allCount > 0}
+      <section class="inventory-controls" aria-label="Search and filter pantry">
+        <div class="search-box">
+          <Icon name="search" size={19} />
+          <input bind:this={searchInput} type="search" bind:value={query} placeholder="Search your pantry…" aria-label="Search your pantry" />
+          {#if query}
+            <button type="button" class="clear-search" aria-label="Clear search" on:click={() => (query = '')}><Icon name="close" size={16} /></button>
+          {/if}
+          <button type="button" class="search-scan" aria-label="Scan barcode to check stock" title="Scan to check stock" on:click={() => onStartScan('check')}>
+            <Icon name="barcode" size={21} />
+          </button>
+        </div>
+
+        <div class="filter-scroll" role="group" aria-label="Filter items">
+          <button type="button" class="filter-chip" class:active={filter === 'all'} aria-pressed={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
+          <button type="button" class="filter-chip" class:active={filter === 'need'} aria-pressed={filter === 'need'} on:click={() => (filter = 'need')}>Need to buy {#if needCount}<span class="badge-warn">{needCount}</span>{/if}</button>
+          <button type="button" class="filter-chip" class:active={filter === 'low'} aria-pressed={filter === 'low'} on:click={() => (filter = 'low')}>Low <span>{lowCount}</span></button>
+          <button type="button" class="filter-chip" class:active={filter === 'out'} aria-pressed={filter === 'out'} on:click={() => (filter = 'out')}>Out <span>{outCount}</span></button>
+        </div>
+      </section>
+    {/if}
+  </div>
 
   {#if DATA_PROFILE === 'dev'}
     <div class="dev-profile-banner" role="note">
@@ -90,40 +130,18 @@
       <button type="button" class="text-btn demo-link" on:click={onLoadDemo}><Icon name="sparkles" size={15} /> Or explore with sample pantry data</button>
     </section>
   {:else}
-    <section class="inventory-controls" aria-label="Search and filter pantry">
-      <div class="search-row">
-        <div class="search-box">
-          <Icon name="search" size={19} />
-          <input bind:this={searchInput} type="search" bind:value={query} placeholder="Search your pantry…" aria-label="Search your pantry" />
-          {#if query}
-            <button type="button" class="clear-search" aria-label="Clear search" on:click={() => (query = '')}><Icon name="close" size={16} /></button>
-          {/if}
-          <button type="button" class="search-scan" aria-label="Scan barcode to check stock" title="Scan to check stock" on:click={() => onStartScan('check')}>
-            <Icon name="barcode" size={21} />
-          </button>
-        </div>
-      </div>
-
-      <div class="filter-scroll" role="group" aria-label="Filter items">
-        <button type="button" class="filter-chip" class:active={filter === 'all'} aria-pressed={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
-        <button type="button" class="filter-chip" class:active={filter === 'need'} aria-pressed={filter === 'need'} on:click={() => (filter = 'need')}>Need to buy {#if needCount}<span class="badge-warn">{needCount}</span>{/if}</button>
-        <button type="button" class="filter-chip" class:active={filter === 'low'} aria-pressed={filter === 'low'} on:click={() => (filter = 'low')}>Low <span>{lowCount}</span></button>
-        <button type="button" class="filter-chip" class:active={filter === 'out'} aria-pressed={filter === 'out'} on:click={() => (filter = 'out')}>Out <span>{outCount}</span></button>
-      </div>
-
-      <div class="results-bar">
-        <span>{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}</span>
-        <label class="sort-select">
-          <span class="sr-only">Sort items by</span>
-          <select bind:value={sort}>
-            <option value="name">Name</option>
-            <option value="quantity">Lowest quantity</option>
-            <option value="recent">Recently updated</option>
-            <option value="usage">Most used</option>
-          </select>
-        </label>
-      </div>
-    </section>
+    <div class="results-bar">
+      <span>{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}</span>
+      <label class="sort-select">
+        <span class="sr-only">Sort items by</span>
+        <select bind:value={sort}>
+          <option value="name">Name</option>
+          <option value="quantity">Lowest quantity</option>
+          <option value="recent">Recently updated</option>
+          <option value="usage">Most used</option>
+        </select>
+      </label>
+    </div>
 
     {#if visibleItems.length === 0}
       <div class="no-results card">
@@ -181,12 +199,35 @@
 {/if}
 
 <style>
-  .pantry-page { padding-bottom: 96px; }
-  .pantry-page .sticky-page-header { margin-bottom: 12px; }
+  .pantry-page { padding-bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
+  .sticky-sentinel { height: 1px; margin-bottom: -1px; }
+  .pantry-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    margin: 0 -16px 6px;
+    padding: 0 16px 6px;
+    background: rgba(241, 245, 245, 0.96);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    transition: box-shadow 160ms ease;
+  }
+  .pantry-sticky.is-stuck { box-shadow: 0 12px 20px -12px rgba(27, 79, 114, 0.26); }
+  .pantry-sticky .sticky-page-header {
+    position: static;
+    margin: 0;
+    min-height: calc(64px + env(safe-area-inset-top, 0px));
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 0 10px;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .pantry-sticky .inventory-controls { margin: 0; }
+  .pantry-sticky .filter-scroll { margin: 0 -16px; padding-left: 16px; padding-right: 16px; padding-bottom: 3px; }
   .cart-btn { position: relative; }
   .cart-badge { position: absolute; top: -3px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--amber-strong-bg); color: var(--amber-strong-ink); font-size: 0.7rem; font-weight: 800; line-height: 1; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; }
 
-  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: -2px 0 10px; font-size: 0.78rem; }
+  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: 2px 0 10px; font-size: 0.78rem; }
 
   .inventory-controls { margin-top: 0; }
   .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 16px; padding: 0 7px 0 14px; min-height: 50px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
@@ -205,7 +246,7 @@
   .filter-chip.active { background: var(--petrol); color: #fff; box-shadow: none; }
   .filter-chip.active span { color: rgba(255,255,255,0.88); }
   .filter-chip .badge-warn { background: var(--amber-strong-bg); color: var(--amber-strong-ink); border-radius: 99px; padding: 1px 7px; font-weight: 800; }
-  .results-bar { display: flex; justify-content: space-between; align-items: center; margin: 6px 2px 8px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+  .results-bar { display: flex; justify-content: space-between; align-items: center; margin: 2px 2px 8px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
   .sort-select select { border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 700; font-size: 1rem; padding: 4px 2px; cursor: pointer; outline: none; }
 
   .pantry-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
@@ -240,5 +281,12 @@
 
   @media (min-width: 760px) {
     .pantry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  }
+
+  @media (min-width: 960px) {
+    .pantry-page { padding-bottom: 60px; }
+    .pantry-sticky { margin: 0 -40px 8px; padding: 0 40px 8px; }
+    .pantry-sticky .sticky-page-header { min-height: 76px; padding: 16px 0 12px; }
+    .pantry-sticky .filter-scroll { margin: 0 -40px; padding-left: 40px; padding-right: 40px; }
   }
 </style>

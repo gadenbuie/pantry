@@ -101,16 +101,16 @@
   {#if view === 'pantry'}
     <div class="scan-dock" role="group" aria-label="Scan barcode">
       <button type="button" class="dock-btn dock-add" aria-label="Put away — scan items to add" on:click={() => startScan('add')}>
-        <Icon name="plus" size={20} strokeWidth={2.5} />
-        <span>Put away</span>
+        <span class="dock-medallion"><Icon name="plus" size={19} strokeWidth={2.6} /></span>
+        <span class="dock-label">Put away</span>
       </button>
       <button type="button" class="dock-btn dock-use" aria-label="Use an item — scan as you take it out" on:click={() => startScan('use')}>
-        <Icon name="minus" size={20} strokeWidth={2.5} />
-        <span>Use</span>
+        <span class="dock-medallion"><Icon name="minus" size={19} strokeWidth={2.6} /></span>
+        <span class="dock-label">Use</span>
       </button>
       <button type="button" class="dock-btn dock-check" aria-label="Check stock — scan without changing counts" on:click={() => startScan('check')}>
-        <Icon name="barcode" size={20} strokeWidth={2.2} />
-        <span>Check</span>
+        <span class="dock-medallion"><Icon name="barcode" size={19} strokeWidth={2.3} /></span>
+        <span class="dock-label">Check</span>
       </button>
     </div>
   {/if}
@@ -161,40 +161,82 @@
     z-index: 40;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    box-shadow: 0 -4px 18px rgba(27, 79, 114, 0.07);
-    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 -8px 26px rgba(27, 79, 114, 0.09);
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
   .dock-btn {
-    min-height: 54px;
+    height: 68px;
     border: 0;
-    border-radius: 14px;
+    border-radius: 18px;
     font: inherit;
-    font-size: 0.92rem;
+    font-size: 0.83rem;
     font-weight: 800;
     letter-spacing: -0.01em;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 3px;
     cursor: pointer;
     white-space: nowrap;
-    transition: transform 120ms ease, background 120ms ease;
+    position: relative;
+    transition: transform 130ms ease, box-shadow 130ms ease, filter 130ms ease;
   }
-  @media (max-width: 359px) {
-    .scan-dock { gap: 6px; padding-left: 8px; padding-right: 8px; }
-    .dock-btn { font-size: 0.85rem; gap: 4px; padding: 0 4px; }
+  .dock-btn:focus-visible { outline: 2px solid var(--petrol); outline-offset: 3px; }
+  .dock-medallion {
+    width: 31px;
+    height: 31px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    transition: transform 130ms ease, background 130ms ease;
   }
-  .dock-btn:active { transform: scale(0.98); }
-  .dock-add { background: var(--petrol); color: #fff; }
-  .dock-add:hover { background: var(--petrol-dark); }
-  .dock-use { background: var(--coral); color: #fff; }
-  .dock-use:hover { background: #ad3222; }
-  .dock-check { background: var(--ice); color: var(--petrol); }
-  .dock-check:hover { background: #d9e9f2; }
+  .dock-add {
+    background-color: var(--petrol);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 48%, rgba(9, 32, 48, 0.08) 100%);
+    color: #fff;
+    box-shadow: 0 6px 14px -5px rgba(27, 79, 114, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.26), inset 0 -3px 5px rgba(10, 35, 52, 0.28);
+  }
+  .dock-add .dock-medallion { background: rgba(255, 255, 255, 0.18); color: #fff; }
+  .dock-use {
+    background-color: var(--coral);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 48%, rgba(80, 16, 8, 0.08) 100%);
+    color: #fff;
+    box-shadow: 0 6px 14px -5px rgba(200, 60, 42, 0.46), inset 0 1px 1px rgba(255, 255, 255, 0.26), inset 0 -3px 5px rgba(102, 24, 14, 0.28);
+  }
+  .dock-use .dock-medallion { background: rgba(255, 255, 255, 0.2); color: #fff; }
+  .dock-check {
+    background-color: var(--ice);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.14) 100%);
+    color: var(--petrol);
+    box-shadow: 0 6px 14px -6px rgba(27, 79, 114, 0.24), inset 0 1px 1px rgba(255, 255, 255, 0.8), inset 0 -3px 5px rgba(27, 79, 114, 0.12);
+  }
+  .dock-check .dock-medallion { background: #fff; color: var(--petrol); box-shadow: 0 2px 5px rgba(27, 79, 114, 0.12); }
+
+  @media (hover: hover) {
+    .dock-btn:hover { filter: brightness(1.05); }
+    .dock-btn:hover .dock-medallion { transform: translateY(-1px); }
+  }
+  .dock-btn:active {
+    transform: translateY(2px);
+  }
+  .dock-add:active {
+    box-shadow: 0 2px 6px -3px rgba(27, 79, 114, 0.45), inset 0 2px 5px rgba(10, 35, 52, 0.28);
+  }
+  .dock-use:active {
+    box-shadow: 0 2px 6px -3px rgba(200, 60, 42, 0.42), inset 0 2px 5px rgba(102, 24, 14, 0.28);
+  }
+  .dock-check:active {
+    box-shadow: 0 2px 6px -4px rgba(27, 79, 114, 0.2), inset 0 2px 5px rgba(27, 79, 114, 0.16);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dock-btn, .dock-medallion { transition: none; }
+    .dock-btn:active { transform: none; }
+  }
   .side-nav { display: none; }
 
   @media (min-width: 960px) {

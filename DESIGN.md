@@ -96,21 +96,21 @@ components:
   dock-put-away:
     backgroundColor: "{colors.petrol}"
     textColor: "{colors.surface-white}"
-    rounded: "{rounded.lg}"
-    padding: "0 12px"
-    height: "54px"
+    rounded: "{rounded.tile}"
+    padding: "0 8px"
+    height: "68px"
   dock-use:
     backgroundColor: "{colors.coral}"
     textColor: "{colors.surface-white}"
-    rounded: "{rounded.lg}"
-    padding: "0 12px"
-    height: "54px"
+    rounded: "{rounded.tile}"
+    padding: "0 8px"
+    height: "68px"
   dock-check:
     backgroundColor: "{colors.ice}"
     textColor: "{colors.petrol}"
-    rounded: "{rounded.lg}"
-    padding: "0 12px"
-    height: "54px"
+    rounded: "{rounded.tile}"
+    padding: "0 8px"
+    height: "68px"
   card-item:
     backgroundColor: "{colors.surface-white}"
     textColor: "{colors.ink}"
@@ -209,7 +209,7 @@ Cool mist and opaque white do the quiet background work while enamel petrol, dee
 - **Soft Divider** (#e8eff3, `--line-soft`): internal 1px row separators and sheet-header bottom rules only; never a card or input border.
 
 ### Named Rules
-**The Pantry-First Dock Rule.** Put away, Use, and Check sit as three equal compact buttons in the bottom scan dock on mobile (petrol `#1b4f72` Put away, coral `#c83c2a` Use, ice-blue `#dce9ee` Check with petrol text) and as three simple rows in the desktop left rail. Never put them back into 100px+ top-of-page tiles, and never label one of them a generic `Scan` tab that silently defaults to Add. Labels never wrap onto two lines.
+**The Pantry-First Dock Rule.** Put away, Use, and Check sit as three equal compact buttons in the bottom scan dock on mobile (petrol `#1b4f72` Put away, coral `#c83c2a` Use, ice-blue `#dce9ee` Check with petrol text) and as three simple rows in the desktop left rail. Never put them back into 100px+ top-of-page tiles, and never label one of them a generic `Scan` tab that silently defaults to Add. Labels never wrap onto two lines and sit centered below a `31px` icon medallion on a tactile `68px`-high enamel block with soft sheen and press-down travel.
 
 **The Status Solid Rule.** Low stock uses solid amber-gold (`#f7c948` background, `#4f3000` text) and Out uses solid deep coral (`#c83c2a` background, `#ffffff` text) on every surface; in-stock pills use ice-soft (`#e6f0f5` background, `#1b4f72` text). Status always carries text — compact `Low` / `Out` on cards and `statusLabel()` (`Running low` / `Out of stock` / `In stock`) in sheets.
 
@@ -224,7 +224,7 @@ One family does all the work: clean, slightly rounded humanist forms with strong
 ### Hierarchy
 - **Display** (800, `2rem` / 32px, line-height `1.15`, tracking `-0.04em`): stat figures (`.stat-card strong`, `.qty-big`) and big summary counts; `.count-line strong` in ItemSheet steps up to `2.2rem`.
 - **Headline** (800, `1.6rem` / 25.6px, line-height `1.2`, tracking `-0.025em`): sticky page header `h1` wordmark ("Pantry" at `1.6rem`, "Usage & activity" at `1.4rem` alongside its back button) — plain text, no logo tile on the main header.
-- **Title** (700, `1.2rem` / 19.2px, line-height `1.3`, tracking `-0.02em`): sheet `h2` headings (`.sheet h2`). Section `h2` inside Usage cards uses `1.1rem` weight 700 tracking `-0.02em`; scan dock labels use `0.92rem` weight `800` tracking `-0.01em` (`0.85rem` below `360px` viewport width to prevent wrapping).
+- **Title** (700, `1.2rem` / 19.2px, line-height `1.3`, tracking `-0.02em`): sheet `h2` headings (`.sheet h2`). Section `h2` inside Usage cards uses `1.1rem` weight 700 tracking `-0.02em`; scan dock labels use `0.83rem` weight `800` tracking `-0.01em` centered below the icon medallion.
 - **Body** (500, `1rem` / 16px, line-height `1.45`, tracking `0em`): base reading and input size — text inputs and search fields always stay at `1rem` (`16px`) or larger to prevent iOS focus zoom. Supporting copy sits at `0.84–0.89rem` with `1.4–1.5` line-height.
 - **Label** (700, `0.93rem` / ~14.9px, line-height `1.2`, tracking `0em`): primary/secondary/danger buttons; filter chips use `0.85rem` weight `700`, item names use `0.95rem` weight `700` (line-height `1.25`), bottom tab labels use `0.72rem` weight `700` (`800` when active or for Scan), and compact card badges use `0.69rem` weight `800`.
 
@@ -234,9 +234,9 @@ One family does all the work: clean, slightly rounded humanist forms with strong
 
 Phone-first layout built around one-handed reach, maximum inventory visibility, and a compact fixed bottom scan dock (no bottom tab bar).
 
-- **Page shell (`.page`):** `width: min(100%, 980px)`, centered with `margin: 0 auto`, horizontal padding `16px`. Pantry bottom padding is `96px` (`.pantry-page`) so the scan dock never covers the last card; Usage sub-page bottom padding is `40px`. Minimum supported width is `320px` (`body`).
-- **Sticky page header (`.sticky-page-header`):** `position: sticky; top: 0; z-index: 25`, `min-height: calc(68px + env(safe-area-inset-top, 0px))`, full-bleed via `margin: 0 -16px 12px` on Pantry (`18px` default elsewhere), inner padding `calc(12px + safe-area-top) 16px 12px`, cool-mist translucent fill `rgba(241, 245, 245, 0.92)` with `backdrop-filter: blur(14px)`. Pantry left: plain `h1` wordmark. Right: three `.icon-btn.outlined` round white 44px buttons in an `8px`-gap row — shopping cart (with a `20px`-min-width amber-gold `cart-badge` count pill at top-right whenever `needCount > 0`), manual add, settings. The Usage sub-page header places a 44px round white Back button (`chevron-left`, `aria-label="Back to pantry"`) to the left of its `h1`.
-- **Inventory controls (first content below header):** 50px-min-height white search box (`border-radius: 16px`, `padding: 0 7px 0 14px`) with its ice-soft barcode Check button, immediately followed by horizontally scrolling filter chips (`gap: 8px`, hidden scrollbars, `padding: 10px 0 4px`) — `All` with total count, `Need to buy` with amber count badge, `Low` with low count, `Out` with out count (all four carry `aria-pressed`) — then a results-count + sort row (`0.84rem`, muted, `margin: 6px 2px 8px`). There is no separate restock banner above search: restock status lives in the counted chips and the header cart badge.
+- **Page shell (`.page`):** `width: min(100%, 980px)`, centered with `margin: 0 auto`, horizontal padding `16px`. Pantry bottom padding on mobile is `calc(118px + env(safe-area-inset-bottom, 0px))` (`.pantry-page`) so the 68px scan dock never covers the last card (`60px` at `≥960px` where the dock hides); Usage sub-page bottom padding is `40px`. Minimum supported width is `320px` (`body`).
+- **Sticky Pantry chrome (`.pantry-sticky`):** one sticky container (`position: sticky; top: 0; z-index: 25`, full-bleed `margin: 0 -16px 6px`, inner padding `0 16px 6px`, `rgba(241, 245, 245, 0.96)` + `blur(16px)`) wraps both `.sticky-page-header` and `.inventory-controls` (search + filter chips), so search and filters never detach from the header or show half-clipped chips sliding behind a translucent header. Inside `.pantry-sticky`, `.sticky-page-header` becomes static with transparent background, `min-height: calc(64px + env(safe-area-inset-top, 0px))`, and padding `calc(10px + safe-area-top) 0 10px`. An `IntersectionObserver` on a 1px sentinel toggles `.is-stuck` (shadow `0 12px 20px -12px rgba(27, 79, 114, 0.26)`) only once scrolled. Header left: plain `h1` wordmark. Header right: three `.icon-btn.outlined` round white 44px buttons in left-to-right order — **manual add (`plus`), shopping cart (with `cart-badge` amber count pill when `needCount > 0`), settings**; on `≥960px` header padding is `16px 0 12px` (`min-height: 76px`) and sticky wrapper horizontal margins/padding are `40px`. The Usage sub-page keeps a standalone `.sticky-page-header` with a 44px round white Back button (`chevron-left`, `aria-label="Back to pantry"`) left of its `h1`. Dev banner and the results-count/sort row sit outside and scroll beneath `.pantry-sticky`.
+- **Inventory controls (inside `.pantry-sticky`):** 50px-min-height white search box (`border-radius: 16px`, `padding: 0 7px 0 14px`) with its ice-soft barcode Check button, immediately followed by edge-to-edge horizontally scrolling filter chips (`margin: 0 -16px; padding: 10px 16px 3px`, gap `8px`, hidden scrollbars; `40px` inset at `≥960px`) — `All` with total count, `Need to buy` with amber count badge, `Low` with low count, `Out` with out count (all four carry `aria-pressed`). The results-count + sort row (`0.84rem`, muted, `margin: 2px 2px 8px`) sits below `.pantry-sticky` and scrolls with the list. There is no separate restock banner: restock status lives in the counted chips and the header cart badge.
 - **Pantry grid (`.pantry-grid`):** single column of horizontal item cards with `9px` row gap. Card internals: `padding: 10px 11px 10px 12px`, `gap: 8px`; flexible `.item-main` button holds a `46px` thumbnail (`11px` gap) and text stack, with `.card-controls` pinned right and never shrunk (`flex-shrink: 0`). Inside the text stack, `.item-meta-line` uses `display: flex; flex-wrap: wrap; gap: 3px 6px` (column gap `6px`, row gap `3px`, `min-height: 18px`) so long brand+size metadata can drop the `Low`/`Out` badge cleanly onto a second line.
 - **Usage / Insights sub-page (opened from Settings):** 2-column `.stats-grid` (`gap: 11px`, `margin-bottom: 16px`), then a padded `.pace-card` (`padding: 18px 16px`) with 6px pill pace bars, then activity groups separated by `24px` top margin and grouped in `.card.group-card` containers with `0.78rem` muted day headings outside the card (no eyebrow labels above headings).
 
@@ -270,7 +270,7 @@ A rounded enamel geometry built from an 8–20px corner ladder, with full pills 
 - **Cards and tiles:** pantry item cards, stat cards, and `.amount-card` use `18px`; `.card` default is `20px`; search box, toast, settings insights entry, and `.insight-strip` use `16px`; form inputs and mode tracks use `13px–14px`; callouts, `.edit-panel`, `.unknown-banner` use `12px–16px`; delta badges (`9px` radius, `38×32px` in Insights / `36×32px` in ItemSheet) and initials thumbnails (`12px` radius at `46×46px`, `11px` at `42px` sm, `18px` at `74×74px` lg) use small soft squares. Initials placeholders derive 2-letter initials from item names and rotate through 5 pastel tint pairs (`#e6f0f5`/`#1b4f72`, `#f9ecdc`/`#7a4b16`, `#e9ecf6`/`#3c4b86`, `#fbe7e2`/`#9e3526`, `#e4f1ef`/`#255c52`).
 - **Pills (`999px`):** filter chips, status badges (`.mini-status`, `.status-chip`, `.status-pill`), `.badge-warn` (`99px`), the cart count badge, and pace bar tracks (`99px`, `6px` height).
 - **Sheets:** `border-radius: 28px 28px 0 0` at the bottom of the screen (full `28px` on `≥700px`), `max-width: 560px`, top grabber `38×4px` pill (`#d3e0e7`), scrollable `.sheet-body` with `padding: 20px 22px 22px`.
-- **Signature geometry — Scan dock:** three equal `54px`-high `14px`-radius buttons in a 3-column fixed bottom bar (`8px` gap, `8px 12px` outer padding plus bottom safe-area inset), icon-left inline labels (`20px` icon, `0.92rem` weight-800 text).
+- **Signature geometry — Tactile Scan dock:** three equal `68px`-high `18px`-radius enamel keys in a 3-column fixed bottom bar (`10px` gap, `10px 12px` outer padding plus bottom safe-area inset), each stacking a `31px` rounded-10px icon medallion (`19px` icon) above a `0.83rem` weight-800 label (`3px` gap).
 - **Border & clipping rules:** `border: 0` on cards, tiles, chips, steppers, inputs, and buttons. Hairline 1px borders exist only as internal separators (`--line-soft` `#e8eff3` on list rows and sheet headers) and on the structural desktop sidebar rail (`border-right: 1px solid #dfe8ee`). Never add left-side accent bars to rounded cards.
 
 ## Components
@@ -283,10 +283,11 @@ Confident, filled enamel buttons with generous height and soft radii, plus calm 
 - **Text & icon buttons (`.text-btn`, `.icon-btn`):** text buttons are transparent petrol (`0.88rem`, weight `650`, `padding: 10px 12px`, min-height `40px`). `.icon-btn` defaults to `44×44px` radius `13px`; `.subtle` uses `#e6f0f5` fill + petrol icon (sheet close buttons); `.outlined` is a `44×44px` white circle (`999px`) with ink icon and `0 2px 8px rgba(27, 79, 114, 0.07)` shadow.
 
 ### Mobile Scan Dock (`.scan-dock`)
-The compact thumb-reach replacement for both the old action tiles and the mobile bottom tab bar — three explicit scan-mode entry buttons, not navigation tabs.
-- Rendered only while viewing Pantry (hidden on the Usage sub-page and at `≥960px`). Container is `position: fixed; bottom: 0`, 3-column equal grid with `8px` gap, white `rgba(255, 255, 255, 0.96)` + `blur(14px)`, shadow `0 -4px 18px rgba(27, 79, 114, 0.07)`, padding `8px 12px calc(8px + env(safe-area-inset-bottom, 0px))`, `role="group"` + `aria-label="Scan barcode"`.
-- Buttons (`.dock-btn`): `min-height: 54px`, `14px` radius, horizontal centered flex with `6px` icon-text gap and `white-space: nowrap` — `.dock-add` petrol `#1b4f72` / white with `plus` icon (`Put away`), `.dock-use` coral `#c83c2a` / white with `minus` icon (`Use`), `.dock-check` ice `#dce9ee` / petrol with `barcode` icon (`Check`). Below `360px` viewport width, gap shrinks to `4px`, outer horizontal padding to `8px`, and label to `0.85rem` so `Put away` never wraps.
-- Each button opens the camera directly in its named mode (`add`, `use`, `check`); the mode switcher inside the camera still allows switching modes without restarting the camera. Press feedback `scale(0.98)` over `120ms ease`.
+Tactile thumb-reach enamel keys replacing both the old 100px top tiles and mobile bottom tabs — three explicit scan-mode entry buttons with physical depth, not navigation tabs.
+- Rendered only while viewing Pantry (hidden on the Usage sub-page and at `≥960px`). Container is `position: fixed; bottom: 0`, 3-column equal grid with `10px` gap, frosted white `rgba(255, 255, 255, 0.94)` + `blur(16px)`, shadow `0 -8px 26px rgba(27, 79, 114, 0.09)`, padding `10px 12px calc(10px + env(safe-area-inset-bottom, 0px))`, `role="group"` + `aria-label="Scan barcode"`.
+- Buttons (`.dock-btn`): fixed `height: 68px`, `18px` radius, centered vertical stack with `3px` gap and `white-space: nowrap` labels (`0.83rem`, weight `800`). Each has a `31×31px` `10px`-radius `.dock-medallion` holding a `19px` SVG icon above `.dock-label` — `.dock-add` petrol `#1b4f72` (white `plus` in `rgba(255,255,255,0.18)` medallion, `Put away`), `.dock-use` coral `#c83c2a` (white `minus` in `rgba(255,255,255,0.2)` medallion, `Use`), `.dock-check` ice `#dce9ee` with petrol text (`barcode` in white medallion with `0 2px 5px rgba(27,79,114,0.12)` lift, `Check`).
+- **Tactile surface and press travel:** vertical soft sheen via `background-image` linear-gradient overlay on solid token fills (never gradient text); colored ambient drop shadows plus soft inner top highlight and bottom depth shadow (`inset 0 1px 1px …`, `inset 0 -3px 5px …`). On `:active`, keys physically depress with `transform: translateY(2px)` and swap to an inner top press shadow (`inset 0 2px 5px …`). Hover (`@media (hover: hover)`) lifts the medallion `1px` and brightens `1.05`. Transitions `130ms ease` disabled under `prefers-reduced-motion`.
+- Each button opens the camera directly in its named mode (`add`, `use`, `check`); the mode switcher inside the camera still allows switching modes without restarting the camera.
 
 ### Status Badges, Delta Pills & Filter Chips
 Text-first status signals and compact pill filters with solid fills.
@@ -342,13 +343,13 @@ Dark camera chrome is a functional viewfinder exception, not a surface pattern f
 ## Do's and Don'ts
 
 ### Do:
-- **Do** keep Pantry dedicated to reviewing and finding stock: search, counted filter chips (`All`, `Need to buy`, `Low`, `Out`), and item cards start right under the header, while Put away (`#1b4f72`), Use (`#c83c2a`), and Check (`#dce9ee`) sit as equal `54px`-high dock buttons at the bottom on mobile and compact rows in the desktop rail.
+- **Do** keep Pantry dedicated to reviewing and finding stock: search and counted filter chips (`All`, `Need to buy`, `Low`, `Out`) stay sticky together with the header inside `.pantry-sticky` so you can filter from anywhere in the list, while Put away (`#1b4f72`), Use (`#c83c2a`), and Check (`#dce9ee`) sit as equal `68px`-high tactile medallion dock buttons at the bottom on mobile and compact rows in the desktop rail.
 - **Do** use `border: 0` plus filled surfaces and soft blue-tinted shadows (`0 2px 8px rgba(27, 79, 114, 0.05)` or `0 3px 12px rgba(27, 79, 114, 0.055)`) to lift white cards off the `#f1f5f5` mist ground.
 - **Do** give card `−` and `+` buttons the exact same `#e6f0f5` pale-ice background and petrol icon color, paired with a `1.22rem` weight-800 `tabular-nums` count in a `min-width: 27px` slot.
 - **Do** use solid `#f7c948` / `#4f3000` for Low badges and solid `#c83c2a` / `#ffffff` for Out badges everywhere, with `Low`/`Out` text on cards and `statusLabel()` ("Running low" / "Out of stock" / "In stock") in sheets.
 - **Do** keep toasts on a white `#ffffff` surface with `var(--ink)` text, `var(--ice-soft)` Undo buttons with petrol text, and the floating shadow `0 8px 28px rgba(24, 36, 45, 0.16)`.
 - **Do** reach Usage & activity from the top of Settings and provide a clear Back to pantry button on its header; style the desktop `My pantry` link with `#e6f0f5` fill, bold (`800`) `#1b4f72` text, and `aria-current="page"`.
-- **Do** keep sticky headers cool-mist translucent (`rgba(241, 245, 245, 0.92)` + `blur(14px)`) with a plain `1.6rem` weight-800 wordmark and three round 44px white `.icon-btn.outlined` action buttons, with the amber count badge on the cart icon when `needCount > 0`.
+- **Do** order Pantry header buttons left-to-right as manual add (`+`), shopping cart (with amber count badge when `needCount > 0`), settings, and keep the combined `.pantry-sticky` bar on opaque-feeling cool mist `rgba(241, 245, 245, 0.96)` + `blur(16px)` with a soft drop shadow only while stuck.
 - **Do** set `color: var(--ink)` explicitly on sheets and `.sheet-body`, use ≥16px (`1rem`) `appearance: none` inputs, `touch-action: manipulation` on buttons and steppers, and `2px solid` petrol `:focus-visible` outlines with 2px offset.
 - **Do** use inline SVG icons from `src/lib/icons.ts` via `Icon.svelte` with `currentColor` and explicit `aria-label` on icon-only buttons, and keep self-hosted Sofia Sans (`500–800`) precached for offline use.
 
