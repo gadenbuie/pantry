@@ -119,7 +119,7 @@
             title={searchOpen ? 'Close search' : 'Search pantry'}
             on:click={toggleSearch}
           >
-            <Icon name={searchOpen ? 'close' : 'search'} size={20} />
+            <Icon name="search" size={20} />
           </button>
         {/if}
         <button type="button" class="icon-btn outlined cart-btn" aria-label={listCount > 0 ? `Open shopping list, ${listCount} items selected` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
