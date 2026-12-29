@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { pantry } from '../lib/store';
+  import { scanQueue } from '../lib/scanQueue';
   import { DATA_PROFILE } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import { filterAndSortItems, stockStatus } from '../lib/pantry';
   import type { PantryFilter, PantryItem, PantrySort, ScanMode } from '../lib/types';
   import Icon from '../components/Icon.svelte';
   import ItemImage from '../components/ItemImage.svelte';
+  import QueueReviewSheet from '../components/QueueReviewSheet.svelte';
   import ShoppingListSheet from '../components/ShoppingListSheet.svelte';
 
   export let onStartScan: (mode: ScanMode) => void;
@@ -19,6 +21,7 @@
   let filter: PantryFilter = 'all';
   let sort: PantrySort = 'name';
   let showShoppingList = false;
+  let showQueueReview = false;
   let searchInput: HTMLInputElement;
   let stickySentinel: HTMLDivElement;
   let stickyControlsActive = false;
@@ -39,6 +42,8 @@
   $: outCount = $pantry.items.filter((item) => stockStatus(item) === 'out').length;
   $: lowCount = $pantry.items.filter((item) => stockStatus(item) === 'low').length;
   $: needCount = outCount + lowCount;
+  $: queueCount = $scanQueue.items.length;
+  $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
   $: visibleItems = filterAndSortItems($pantry.items, $pantry.movements, { query, filter, sort });
 
   function quickAdjust(item: PantryItem, delta: number, event: MouseEvent) {
@@ -109,6 +114,22 @@
       <Icon name="alert" size={16} />
       <span><strong>Dev data</strong> · Stored separately from your personal pantry</span>
     </div>
+  {/if}
+
+  {#if queueCount > 0}
+    <section class="pending-queue-card" aria-label="Scans waiting to be added">
+      <div class="pending-queue-top">
+        <span class="pending-queue-icon"><Icon name="box" size={23} /></span>
+        <div class="pending-queue-copy">
+          <strong>{queuedUnits} {queuedUnits === 1 ? 'item' : 'items'} queued to put away</strong>
+          <span>{queueCount} {queueCount === 1 ? 'product' : 'products'} · Saved on this device until you finish</span>
+        </div>
+      </div>
+      <div class="pending-queue-actions">
+        <button type="button" class="secondary-btn" on:click={() => onStartScan('add')}><Icon name="camera" size={18} /> Keep scanning</button>
+        <button type="button" class="primary-btn" on:click={() => (showQueueReview = true)}><Icon name="check" size={18} /> Review &amp; add</button>
+      </div>
+    </section>
   {/if}
 
   {#if allCount === 0}
@@ -198,8 +219,19 @@
   <ShoppingListSheet onClose={() => (showShoppingList = false)} onScanAdd={() => { showShoppingList = false; onStartScan('add'); }} />
 {/if}
 
+{#if showQueueReview}
+  <QueueReviewSheet onClose={() => (showQueueReview = false)} />
+{/if}
+
 <style>
   .pantry-page { padding-bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
+  .pending-queue-card { background: #fff; border-radius: 20px; padding: 14px; margin: 4px 0 12px; box-shadow: 0 3px 12px rgba(27, 79, 114, 0.07); }
+  .pending-queue-top { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .pending-queue-icon { width: 46px; height: 46px; border-radius: 13px; background: #e6f0f5; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; }
+  .pending-queue-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .pending-queue-copy strong { font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .pending-queue-copy span { font-size: 0.8rem; color: var(--muted); line-height: 1.35; }
+  .pending-queue-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .sticky-sentinel { height: 1px; margin-bottom: -1px; }
   .pantry-sticky {
     position: sticky;

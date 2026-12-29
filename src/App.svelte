@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pantry } from './lib/store';
+  import { scanQueue } from './lib/scanQueue';
   import { toasts } from './lib/toast';
   import type { ScanMode } from './lib/types';
   import Icon from './components/Icon.svelte';
@@ -61,6 +62,7 @@
     <div class="side-links side-scan-links" role="group" aria-label="Scan barcode">
       <button type="button" class:active={scanMode === 'add'} on:click={() => startScan('add')}>
         <Icon name="plus" size={20} /><span>Put away</span>
+        {#if $scanQueue.items.length > 0}<span class="rail-queue-badge">{$scanQueue.items.length}</span>{/if}
       </button>
       <button type="button" class:active={scanMode === 'use'} on:click={() => startScan('use')}>
         <Icon name="minus" size={20} /><span>Use an item</span>
@@ -100,7 +102,8 @@
 
   {#if view === 'pantry'}
     <div class="scan-dock" role="group" aria-label="Scan barcode">
-      <button type="button" class="dock-btn dock-add" aria-label="Put away — scan items to add" on:click={() => startScan('add')}>
+      <button type="button" class="dock-btn dock-add" aria-label={$scanQueue.items.length > 0 ? `Put away — ${$scanQueue.items.length} queued products to review` : 'Put away — scan items to add'} on:click={() => startScan('add')}>
+        {#if $scanQueue.items.length > 0}<span class="dock-queue-badge">{$scanQueue.items.length}</span>{/if}
         <span class="dock-medallion"><Icon name="plus" size={19} strokeWidth={2.6} /></span>
         <span class="dock-label">Put away</span>
       </button>
@@ -202,6 +205,8 @@
     box-shadow: 0 6px 14px -5px rgba(27, 79, 114, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.26), inset 0 -3px 5px rgba(10, 35, 52, 0.28);
   }
   .dock-add .dock-medallion { background: rgba(255, 255, 255, 0.18); color: #fff; }
+  .dock-queue-badge { position: absolute; top: 6px; right: 10px; min-width: 21px; height: 20px; padding: 0 6px; border-radius: 999px; background: #f7c948; color: #4f3000; font-size: 0.72rem; font-weight: 800; display: grid; place-items: center; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--petrol); }
+  .rail-queue-badge { margin-left: auto; min-width: 23px; height: 23px; padding: 0 7px; border-radius: 999px; background: #f7c948; color: #4f3000; font-size: 0.75rem; font-weight: 800; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
   .dock-use {
     background-color: var(--coral);
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 48%, rgba(80, 16, 8, 0.08) 100%);

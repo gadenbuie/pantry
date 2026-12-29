@@ -23,6 +23,8 @@ export type Movement = {
   source: MovementSource;
   undone?: boolean;
   undoOf?: string;
+  /** Batch identifier used to make scan-queue finalization idempotent. */
+  batchId?: string;
 };
 
 export type PantryData = {
@@ -42,6 +44,32 @@ export type ProductInfo = {
   brand: string;
   size: string;
   image: string;
+};
+
+export type QueueLookupState = 'idle' | 'loading' | 'done';
+
+export type QueuedScan = {
+  /** Normalized barcode when present, otherwise a unique manual-item key. */
+  key: string;
+  barcode?: string;
+  name: string;
+  brand: string;
+  size: string;
+  image: string;
+  lowThreshold: number;
+  count: number;
+  nameEdited: boolean;
+  lookupState: QueueLookupState;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ScanQueueData = {
+  version: 1;
+  items: QueuedScan[];
+  reviewIndex: number;
+  batchId: string;
+  updatedAt: number;
 };
 
 export type ToastMessage = {

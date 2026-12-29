@@ -3,11 +3,13 @@
   import { pantry } from '../lib/store';
   import { isValidBarcode, normalizeBarcode } from '../lib/pantry';
   import { lookupProduct } from '../lib/lookup';
+  import { scanQueue, updateRepeatScanGuard, type RepeatScanGuard } from '../lib/scanQueue';
   import { createBarcodeDecoder, type BarcodeDecoder } from '../lib/scanner';
   import { toasts } from '../lib/toast';
   import type { ProductInfo, ScanMode } from '../lib/types';
   import Icon from '../components/Icon.svelte';
   import AdjustSheet from '../components/AdjustSheet.svelte';
+  import QueueReviewSheet from '../components/QueueReviewSheet.svelte';
   import Sheet from '../components/Sheet.svelte';
 
   export let initialMode: ScanMode = 'add';
@@ -39,6 +41,10 @@
   let manualError = '';
   let manualItemOpen = false;
   let photoBusy = false;
+  let reviewOpen = false;
+  let reviewInitialIndex: number | null = null;
+  let lastQueuedKey = '';
+  let repeatGuard: RepeatScanGuard = null;
 
   let stream: MediaStream | null = null;
   let decoder: BarcodeDecoder | null = null;
@@ -51,10 +57,14 @@
   let pairFirstAt = 0;
   let audioContext: AudioContext | null = null;
 
-  $: isPaused = Boolean(candidate || manualCodeOpen || manualItemOpen || photoBusy);
+  $: queueItems = $scanQueue.items;
+  $: totalQueuedUnits = queueItems.reduce((sum, item) => sum + item.count, 0);
+  $: lastQueuedItem = queueItems.find((item) => item.key === lastQueuedKey);
+  $: isPaused = Boolean(candidate || manualCodeOpen || manualItemOpen || photoBusy || reviewOpen);
 
   onMount(() => {
     if (soundOn) ensureAudio();
+    scanQueue.refreshPendingLookups();
     document.addEventListener('visibilitychange', handleVisibility);
     void startCamera();
     return () => {
@@ -102,6 +112,8 @@
     ensureAudio();
     mode = next;
     pairCode = '';
+    repeatGuard = null;
+    cooldownUntil = Date.now() + 500;
   }
 
   async function getDecoder(): Promise<BarcodeDecoder> {
@@ -251,15 +263,21 @@
       code = null;
     }
     if (destroyed || mySession !== session || cameraState !== 'ready') return;
-    if (code) considerCode(code);
+    considerCode(code);
     scheduleTick(mySession);
   }
 
-  function considerCode(rawCode: string, trusted = false) {
+  function considerCode(rawCode: string | null, trusted = false) {
+    if (mode === 'add' && !trusted) {
+      const next = updateRepeatScanGuard(repeatGuard, rawCode ? normalizeBarcode(rawCode) || null : null);
+      repeatGuard = next.guard;
+      if (next.blocked) return;
+    }
+    if (!rawCode) return;
     const code = normalizeBarcode(rawCode);
     if (!code) return;
+    const now = Date.now();
     if (!trusted) {
-      const now = Date.now();
       // Requiring 2 matching reads within 1.5s filters transient 1D misreads.
       if (pairCode === code && now - pairFirstAt <= 1500) {
         // second match -> accept
@@ -275,7 +293,7 @@
   }
 
   function processAccepted(code: string) {
-    cooldownUntil = Date.now() + 1200;
+    cooldownUntil = Date.now() + (mode === 'add' ? 700 : 1200);
     manualCodeOpen = false;
     manualItemOpen = false;
     manualError = '';
@@ -283,6 +301,20 @@
     beep();
 
     const existing = pantry.findByBarcode(code);
+    if (mode === 'add') {
+      const result = scanQueue.addScan({
+        barcode: code,
+        name: existing?.name ?? '',
+        brand: existing?.brand ?? '',
+        size: existing?.size ?? '',
+        image: existing?.image ?? '',
+        lowThreshold: existing?.lowThreshold ?? 1,
+        lookupState: existing ? 'done' : 'idle'
+      });
+      lastQueuedKey = result.key;
+      repeatGuard = { code, misses: 0 };
+      return;
+    }
     candidateKey += 1;
     const token = candidateKey;
     candidate = {
@@ -327,6 +359,7 @@
       return;
     }
     manualInput = '';
+    repeatGuard = null;
     processAccepted(code);
   }
 
@@ -374,11 +407,37 @@
     }
   }
 
-  function handleWindowKey(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !candidate && !manualCodeOpen && !manualItemOpen) onExit();
+  function openQueueReview(index: number | null = null) {
+    reviewInitialIndex = index;
+    reviewOpen = true;
+    pairCode = '';
   }
 
-  $: modeTitle = mode === 'add' ? 'Add to pantry' : mode === 'use' ? 'Use from pantry' : 'Check stock';
+  function closeQueueReview() {
+    reviewOpen = false;
+    reviewInitialIndex = null;
+    pairCode = '';
+    repeatGuard = null;
+    cooldownUntil = Date.now() + 900;
+  }
+
+  function openManualItem() {
+    manualError = '';
+    manualCodeOpen = false;
+    if (mode === 'add') {
+      const nextIndex = $scanQueue.items.length;
+      scanQueue.addManualScan();
+      openQueueReview(nextIndex);
+    } else {
+      manualItemOpen = true;
+    }
+  }
+
+  function handleWindowKey(event: KeyboardEvent) {
+    if (event.key === 'Escape' && !candidate && !manualCodeOpen && !manualItemOpen && !reviewOpen) onExit();
+  }
+
+  $: modeTitle = mode === 'add' ? 'Scan to put away' : mode === 'use' ? 'Use from pantry' : 'Check stock';
 </script>
 
 <svelte:window on:keydown={handleWindowKey} />
@@ -437,13 +496,33 @@
     </header>
 
     <div class="scanner-bottom">
-      <div class="mode-banner">
-        <span class="mode-dot"></span>
-        <div>
-          <strong>{modeTitle}</strong>
-          <span>{mode === 'add' ? 'Scan → confirm quantity → next item' : mode === 'use' ? 'Scan → confirm how many → next item' : 'Scan to see what you have at home'}</span>
+      {#if queueItems.length > 0}
+        <div class="queue-dock-wrap">
+          {#if lastQueuedItem && mode === 'add'}
+            <div class="last-scan-pill" aria-live="polite">
+              <Icon name="check-circle" size={16} />
+              <span>{lastQueuedItem.name || `Barcode ${lastQueuedItem.barcode ?? ''}`}</span>
+              <strong>×{lastQueuedItem.count}</strong>
+            </div>
+          {/if}
+          <button type="button" class="queue-dock-card" on:click={() => openQueueReview()}>
+            <span class="queue-card-icon"><Icon name="box" size={22} /></span>
+            <span class="queue-card-copy">
+              <strong>{totalQueuedUnits} {totalQueuedUnits === 1 ? 'item' : 'items'} queued to put away</strong>
+              <span>Auto-saved · review &amp; add all</span>
+            </span>
+            <span class="queue-review-pill">Review</span>
+          </button>
         </div>
-      </div>
+      {:else}
+        <div class="mode-banner">
+          <span class="mode-dot"></span>
+          <div>
+            <strong>{modeTitle}</strong>
+            <span>{mode === 'add' ? 'Scan everything now · review & add all at the end' : mode === 'use' ? 'Scan → confirm how many → next item' : 'Scan to see what you have at home'}</span>
+          </div>
+        </div>
+      {/if}
 
       <div class="utility-row">
         <button type="button" class="utility-btn" disabled={photoBusy} on:click={() => photoInput.click()}>
@@ -460,7 +539,7 @@
             <span>Flash</span>
           </button>
         {:else}
-          <button type="button" class="utility-btn" on:click={() => { manualError = ''; manualItemOpen = true; }}>
+          <button type="button" class="utility-btn" on:click={openManualItem}>
             <Icon name="plus" size={19} />
             <span>Manual item</span>
           </button>
@@ -502,12 +581,16 @@
         />
         {#if manualError}<p class="barcode-error">{manualError}</p>{/if}
         <p class="barcode-help">Supports UPC-A (12 digits), EAN-13 (13 digits), and EAN-8 (8 digits).</p>
-        <button type="submit" class="primary-btn full">Look up barcode</button>
+        <button type="submit" class="primary-btn full">{mode === 'add' ? 'Add to scan queue' : 'Look up barcode'}</button>
       </form>
-      <button type="button" class="text-btn manual-item-link" on:click={() => { manualCodeOpen = false; manualItemOpen = true; }}>
+      <button type="button" class="text-btn manual-item-link" on:click={openManualItem}>
         Item has no barcode? Add it manually
       </button>
     </Sheet>
+  {/if}
+
+  {#if reviewOpen}
+    <QueueReviewSheet initialIndex={reviewInitialIndex} onClose={closeQueueReview} />
   {/if}
 
   {#if manualItemOpen}
@@ -690,7 +773,20 @@
   .mode-check .mode-dot { background: #76cbd4; box-shadow: 0 0 0 4px rgba(118, 203, 212, 0.16); }
   .mode-banner > div { display: flex; flex-direction: column; gap: 2px; }
   .mode-banner strong { font-size: 0.94rem; }
-  .mode-banner span:not(.mode-dot) { font-size: 0.77rem; color: rgba(255,255,255,0.7); }
+  .mode-banner span:not(.mode-dot) { font-size: 0.77rem; color: rgba(255,255,255,0.82); }
+
+  .queue-dock-wrap { max-width: 500px; margin: 0 auto 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .last-scan-pill { max-width: 100%; display: flex; align-items: center; gap: 7px; background: #ffffff; color: var(--ink); border-radius: 999px; padding: 7px 12px; font-size: 0.8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); }
+  .last-scan-pill > :first-child { color: var(--petrol); flex-shrink: 0; }
+  .last-scan-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+  .last-scan-pill strong { color: var(--petrol); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .queue-dock-card { width: 100%; border: 0; border-radius: 18px; background: rgba(255, 255, 255, 0.97); color: var(--ink); padding: 11px 12px; display: flex; align-items: center; gap: 11px; text-align: left; font: inherit; cursor: pointer; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); }
+  .queue-dock-card:focus-visible { outline: 2px solid #8cd4dc; outline-offset: 3px; }
+  .queue-card-icon { width: 42px; height: 42px; border-radius: 12px; background: #e6f0f5; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; }
+  .queue-card-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .queue-card-copy strong { font-size: 0.92rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .queue-card-copy span { font-size: 0.76rem; color: var(--muted); }
+  .queue-review-pill { background: var(--petrol); color: #fff; font-weight: 800; font-size: 0.85rem; border-radius: 11px; padding: 10px 13px; flex-shrink: 0; }
 
   .utility-row { max-width: 500px; margin: 0 auto; display: flex; gap: 8px; }
   .utility-btn {

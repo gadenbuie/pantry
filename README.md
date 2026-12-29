@@ -44,7 +44,7 @@ Android instructions vary by OS: install the `.crt` file as a CA certificate fro
 
 ## Where data is stored (and dev vs production data)
 
-The server **only serves static app files**. Pantry items, quantities, and history are stored in the **browser's `localStorage` on the device you use the app on**:
+The server **only serves static app files**. Pantry items, quantities, history, and the pending Put away scan queue (`pantry-dev-scan-queue-v1` / `pantry-prod-scan-queue-v1`) are stored in the **browser's `localStorage` on the device you use the app on**:
 
 - Data entered in the phone browser lives on the phone, under that website's browser storage.
 - Data entered in desktop Chrome/Safari lives on the computer, not in a shared database file on the server.
@@ -71,14 +71,14 @@ Other commands:
 
 ```bash
 npm run check     # TypeScript + Svelte diagnostics
-npm test          # Unit tests for pantry logic, lookup caching, and profile keys
+npm test          # Unit tests for pantry logic, scan queue/batch commit, lookup caching, and profile keys
 npm run build     # Production build in dist/
 npm run preview   # HTTP preview on localhost:4173 (testing only; separate origin from npm run lan)
 ```
 
 ## Main workflows
 
-- **Put away:** Choose **Put away**, scan repeatedly, confirm quantity (defaults to 1), and keep scanning without restarting the camera.
+- **Put away:** Choose **Put away** and scan everything you want to put away. Each scan goes into a persistent queue, and scanning the same barcode again increases its count (pull a label away briefly before scanning another identical package). When you're done, tap **Review** to step through items, edit names/details/quantities, and **Add all** in one batch. The queue and your edits stay in `localStorage` even if you close the scanner, walk away, reload, or the app crashes — reopen it later from the queue card on the Pantry screen.
 - **Use:** Choose **Use an item**, scan, and confirm. Usage clamps at zero and every adjustment can be undone.
 - **Check at the store:** Use the barcode icon inside pantry search, or search by name/brand. Check mode shows how many are at home without changing counts unless you tap Add/Use.
 - **Grocery planning:** Low/out counts sit in the pantry filter chips, the header cart badge shows how many items need restocking, and **Shopping list** copies or shares a clean text list.

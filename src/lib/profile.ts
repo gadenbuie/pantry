@@ -11,7 +11,8 @@ export function storageKeysForProfile(profile: DataProfile) {
   const prefix = profile === 'dev' ? 'pantry-dev' : 'pantry-prod';
   return {
     data: `${prefix}-data-v1`,
-    lookup: `${prefix}-product-lookup-v1`
+    lookup: `${prefix}-product-lookup-v1`,
+    scanQueue: `${prefix}-scan-queue-v1`
   };
 }
 

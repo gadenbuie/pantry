@@ -1,7 +1,7 @@
 import { get, writable } from 'svelte/store';
 import { normalizeBarcode } from './pantry.ts';
 import { DATA_PROFILE, STORAGE_KEYS } from './profile.ts';
-import type { Movement, MovementSource, PantryData, PantryItem } from './types.ts';
+import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from './types.ts';
 
 const STORAGE_KEY = STORAGE_KEYS.data;
 const LEGACY_STORAGE_KEY = 'pantry-data-v1';
@@ -58,7 +58,8 @@ export function sanitizeData(raw: unknown): PantryData | null {
         timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : now,
         source: entry.source === 'scan' || entry.source === 'undo' ? entry.source : 'manual',
         ...(entry.undone ? { undone: true } : {}),
-        ...(typeof entry.undoOf === 'string' ? { undoOf: entry.undoOf } : {})
+        ...(typeof entry.undoOf === 'string' ? { undoOf: entry.undoOf } : {}),
+        ...(typeof entry.batchId === 'string' ? { batchId: entry.batchId } : {})
       });
       // Keep orphaned history too: item names are snapshotted on every movement.
     }
@@ -172,6 +173,101 @@ function createPantryStore() {
         return next;
       });
       return { item, movement };
+    },
+
+    applyScanQueue(
+      queueItems: QueuedScan[],
+      batchId: string
+    ): { applied: boolean; unitsAdded: number; createdItems: number; updatedItems: number } {
+      const result = { applied: false, unitsAdded: 0, createdItems: 0, updatedItems: 0 };
+      const pending = queueItems.filter((entry) => entry.count > 0);
+      if (!pending.length) return result;
+      const now = Date.now();
+
+      commit((data) => {
+        // If the app crashed after saving the pantry but before clearing the queue,
+        // retrying the same batch must be a no-op rather than double-adding stock.
+        if (batchId && data.movements.some((movement) => movement.batchId === batchId)) {
+          return data;
+        }
+
+        let items = [...data.items];
+        const newMovements: Movement[] = [];
+
+        pending.forEach((entry, index) => {
+          const count = cleanNumber(entry.count, 1, 1, 9999);
+          const barcode = entry.barcode ? normalizeBarcode(entry.barcode) : '';
+          const existingIndex = barcode ? items.findIndex((item) => item.barcode === barcode) : -1;
+          const timestamp = now + index;
+
+          if (existingIndex >= 0) {
+            const current = items[existingIndex];
+            const quantity = Math.min(9999, current.quantity + count);
+            const delta = quantity - current.quantity;
+            const updated: PantryItem = {
+              ...current,
+              name: entry.name.trim().slice(0, 160) || current.name,
+              brand: entry.brand.trim().slice(0, 100),
+              size: entry.size.trim().slice(0, 80),
+              image: /^https?:\/\//.test(entry.image) ? entry.image : current.image,
+              lowThreshold: cleanNumber(entry.lowThreshold, current.lowThreshold, 0, 999),
+              quantity,
+              updatedAt: now
+            };
+            items = items.map((item, idx) => (idx === existingIndex ? updated : item));
+            if (delta > 0) {
+              newMovements.push({
+                id: uid(),
+                itemId: updated.id,
+                itemName: updated.name,
+                delta,
+                quantityAfter: quantity,
+                timestamp,
+                source: 'scan',
+                ...(batchId ? { batchId } : {})
+              });
+              result.unitsAdded += delta;
+            }
+            result.updatedItems += 1;
+          } else {
+            const item: PantryItem = {
+              id: uid(),
+              name: entry.name.trim().slice(0, 160) || 'Unnamed item',
+              brand: entry.brand.trim().slice(0, 100),
+              size: entry.size.trim().slice(0, 80),
+              image: /^https?:\/\//.test(entry.image) ? entry.image : '',
+              ...(barcode ? { barcode } : {}),
+              quantity: count,
+              lowThreshold: cleanNumber(entry.lowThreshold, 1, 0, 999),
+              createdAt: now,
+              updatedAt: now
+            };
+            items = [item, ...items];
+            newMovements.push({
+              id: uid(),
+              itemId: item.id,
+              itemName: item.name,
+              delta: count,
+              quantityAfter: count,
+              timestamp,
+              source: 'scan',
+              ...(batchId ? { batchId } : {})
+            });
+            result.unitsAdded += count;
+            result.createdItems += 1;
+          }
+        });
+
+        newMovements.sort((a, b) => b.timestamp - a.timestamp);
+        result.applied = true;
+        return {
+          ...data,
+          items,
+          movements: [...newMovements, ...data.movements].slice(0, MAX_MOVEMENTS)
+        };
+      });
+
+      return result;
     },
 
     updateItem(

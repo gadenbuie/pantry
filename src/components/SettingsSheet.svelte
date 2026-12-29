@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pantry, sanitizeData } from '../lib/store';
+  import { scanQueue } from '../lib/scanQueue';
   import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -49,7 +50,8 @@
 
   function clearAll() {
     pantry.replaceData({ version: 1, items: [], movements: [] });
-    toasts.push({ text: 'Pantry cleared' });
+    scanQueue.clear();
+    toasts.push({ text: 'Pantry and scan queue cleared' });
     onClose();
   }
 </script>
@@ -115,17 +117,17 @@
     {/if}
     {#if confirmClear}
       <div class="clear-confirm">
-        <strong>Clear all { $pantry.items.length } items and history?</strong>
+        <strong>Clear pantry data and pending scans?</strong>
         <span>This cannot be undone unless you have a backup.</span>
         <div>
           <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
           <button type="button" class="danger-btn small" on:click={clearAll}>Clear everything</button>
         </div>
       </div>
-    {:else if $pantry.items.length > 0}
+    {:else if $pantry.items.length > 0 || $scanQueue.items.length > 0}
       <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
         <Icon name="trash" size={20} />
-        <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Only clears this profile on this browser origin</small></span>
+        <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>
       </button>
     {/if}
   </div>

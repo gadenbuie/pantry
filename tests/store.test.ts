@@ -47,3 +47,70 @@ test('import sanitizer strips invalid fields and rejects malformed data', () => 
   assert.equal(clean.items[0].image, '');
   assert.equal(clean.movements.length, 1);
 });
+
+test('applyScanQueue adds a whole batch atomically and is idempotent on retry after a crash', () => {
+  const existing = pantry.createItem({ name: 'Coffee', brand: 'Old brand', barcode: '012345678905' }, 2, 'scan').item;
+  const batch = [
+    {
+      key: '012345678905',
+      barcode: '012345678905',
+      name: 'Coffee Beans',
+      brand: 'Blue Bottle',
+      size: '12 oz',
+      image: 'https://example.com/coffee.png',
+      lowThreshold: 2,
+      count: 3,
+      nameEdited: false,
+      lookupState: 'done' as const,
+      createdAt: 1,
+      updatedAt: 1
+    },
+    {
+      key: '012345678912',
+      barcode: '012345678912',
+      name: 'Oat milk',
+      brand: '',
+      size: '',
+      image: '',
+      lowThreshold: 1,
+      count: 2,
+      nameEdited: false,
+      lookupState: 'done' as const,
+      createdAt: 2,
+      updatedAt: 2
+    },
+    {
+      key: 'manual-1',
+      name: 'Paper towels',
+      brand: '',
+      size: '',
+      image: '',
+      lowThreshold: 1,
+      count: 4,
+      nameEdited: true,
+      lookupState: 'done' as const,
+      createdAt: 3,
+      updatedAt: 3
+    }
+  ];
+
+  const result = pantry.applyScanQueue(batch, 'batch-crash-test');
+  assert.deepEqual(result, { applied: true, unitsAdded: 9, createdItems: 2, updatedItems: 1 });
+  const after = get(pantry);
+  assert.equal(after.items.length, 3);
+  const updatedExisting = after.items.find((item) => item.id === existing.id);
+  assert.equal(updatedExisting?.quantity, 5);
+  assert.equal(updatedExisting?.name, 'Coffee Beans');
+  assert.ok(after.items.some((item) => item.name === 'Paper towels' && item.quantity === 4));
+  assert.equal(after.movements.filter((movement) => movement.batchId === 'batch-crash-test').length, 3);
+
+  // Simulate reload sanitizing movements with the batch marker preserved.
+  const reloaded = sanitizeData(JSON.parse(JSON.stringify(after)));
+  if (!reloaded) throw new Error('Expected sanitized data');
+  assert.ok(reloaded.movements.some((movement) => movement.batchId === 'batch-crash-test'));
+
+  const retry = pantry.applyScanQueue(batch, 'batch-crash-test');
+  assert.equal(retry.applied, false);
+  assert.equal(get(pantry).items.length, 3);
+  assert.equal(get(pantry).items.find((item) => item.id === existing.id)?.quantity, 5);
+});

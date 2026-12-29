@@ -5,7 +5,7 @@
 Phone-first household pantry tracker built with Svelte 5, TypeScript, and Vite. Keep architecture simple and runtime dependencies minimal. The primary goal is low-friction scanning for someone in the middle of putting groceries away or using an item.
 
 Core workflows:
-- **Put away (Add):** choose Add first, scan repeatedly, confirm quantity (default 1), auto-resume scanning without restarting the camera.
+- **Put away (Add):** choose Add first, scan repeatedly into a persistent Put away queue; repeated barcodes increment `count` instead of creating duplicate rows (require the code to leave the frame briefly before re-adding the same code). Users step through queued items to confirm names/details/counts, review a summary, and add the whole batch atomically in one go. Queue items, edits, and review index persist in `localStorage` until finalized or removed; closing the scanner or a crash never clears them. Camera stays mounted behind review.
 - **Use:** choose Use first, scan, confirm count, clamp at 0, and offer Undo. Scanning an untracked item in Use mode saves it and records that first use.
 - **Check at the store:** launched via the barcode icon in pantry search (`Check` mode); show home stock without mutating it unless Add/Use is tapped.
 - **Planning & insights:** low/out filters, shareable shopping list, 7-day usage totals, 4-week weekly pace, item history, and JSON backup/restore.
@@ -15,10 +15,11 @@ User priorities: minimize decisions without removing control; touch targets shou
 ## Architecture & structure
 
 - `src/App.svelte` — shell, desktop sidebar / mobile bottom nav, modal orchestration, opens `ScannerView`.
-- `src/views/` — `PantryView`, `ScannerView` (owns camera + decoder + candidate sheet), `InsightsView`.
-- `src/components/` — sheets, item detail/edit, confirmation adjustment (`AdjustSheet`), shopping list, settings, toasts, icons/images.
+- `src/views/` — `PantryView` (shows pending scan-queue card when non-empty), `ScannerView` (owns camera + decoder; Add mode queues directly, Use/Check use candidate sheet), `InsightsView`.
+- `src/components/` — sheets, item detail/edit, confirmation adjustment (`AdjustSheet`), batch step-through (`QueueReviewSheet`), shopping list, settings, toasts, icons/images.
 - `src/lib/pantry.ts` — pure logic: normalization, GS1 checksum, stock status, filters/sorting, usage averages, shopping text.
-- `src/lib/store.ts` — Svelte store, localStorage persistence, CRUD, clamped adjustments, exact undo via reversal movements.
+- `src/lib/store.ts` — Svelte store, localStorage persistence, CRUD, clamped adjustments, exact undo via reversal movements, idempotent `applyScanQueue` batch commit (tagged with movement `batchId`; on startup the queue loader checks `rawPantryHasBatch` against saved pantry JSON and drops an already-committed stale queue so a crash between pantry save and queue clear cannot double-apply).
+- `src/lib/scanQueue.ts` — persisted Put away scan queue (`STORAGE_KEYS.scanQueue`), barcode dedupe/count increments, user-typed name (`nameEdited`) and non-empty brand/size preservation during async OFF lookup, interrupted-lookup retry, review index persistence. Manual items without barcodes use unique `manual-*` keys so they do not merge.
 - `src/lib/lookup.ts` — Open Food Facts v3.6 lookup (`product_type=all`), in-flight dedupe, local cache. Only cache true product misses, never network/rate-limit errors; accept `success_with_warnings`.
 - `src/lib/scanner.ts` — native Android Chromium `BarcodeDetector` + lazy ZXing 1D reader over one shared stream.
 - `src/lib/profile.ts` — `dev` vs `prod` storage key namespaces (`pantry-dev-*` vs `pantry-prod-*`).
@@ -33,7 +34,7 @@ Do not casually swap in `html5-qrcode`, UPCitemdb trial, or native-only scanning
 
 ## Storage profiles & LAN HTTPS
 
-Data lives in **browser localStorage on the device running the UI**, not on the file server. Browsers partition localStorage by exact origin (`scheme + host + port`) and iOS Home Screen apps can have separate containers from Safari tabs.
+Data lives in **browser localStorage on the device running the UI**, not on the file server. Pantry data, lookup cache, and the pending Put away scan queue each use profile-namespaced keys (`pantry-dev-*` vs `pantry-prod-*`); Settings "Clear" resets both pantry data and the pending queue. Browsers partition localStorage by exact origin (`scheme + host + port`) and iOS Home Screen apps can have separate containers from Safari tabs.
 
 - `npm run dev` / `npm run dev:lan` → **dev profile**, fixed port **5174** (strict), keys `pantry-dev-*`, amber Dev data banner. Port 5173 belongs to an unrelated local project.
 - `npm run lan` → builds production and serves **personal/production profile**, fixed port **8443** (strict), keys `pantry-prod-*`, includes PWA service worker.

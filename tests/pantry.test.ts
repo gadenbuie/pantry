@@ -9,6 +9,8 @@ test('dev and production storage namespaces never overlap', () => {
   const prod = storageKeysForProfile('prod');
   assert.notEqual(dev.data, prod.data);
   assert.notEqual(dev.lookup, prod.lookup);
+  assert.notEqual(dev.scanQueue, prod.scanQueue);
+  assert.match(dev.scanQueue, /^pantry-dev-scan-queue/);
   assert.match(dev.data, /pantry-dev/);
   assert.match(prod.data, /pantry-prod/);
 });
