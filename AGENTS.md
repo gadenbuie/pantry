@@ -10,7 +10,7 @@ Core workflows:
 - **Check at the store:** launched via the barcode icon in pantry search (`Check` mode); show home stock without mutating it unless Add/Use is tapped.
 - **Planning & insights:** low/out filters, shareable shopping list, 7-day usage totals, 4-week weekly pace, item history, and JSON backup/restore.
 
-User priorities: minimize decisions without removing control; touch targets should be large and forgiving; preserve user-typed names when product lookup resolves later.
+User priorities: minimize decisions without removing control; touch targets should be large and forgiving; preserve user-typed names when product lookup resolves later. New items default `lowThreshold` to **0** (no Low warning; Out at 0 still applies) unless explicitly set — only enable Low warnings for specific items, and preserve existing items' thresholds on restock.
 
 ## Architecture & structure
 

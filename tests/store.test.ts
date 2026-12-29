@@ -2,6 +2,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import { pantry, sanitizeData } from '../src/lib/store.ts';
+import { stockStatus } from '../src/lib/pantry.ts';
 
 beforeEach(() => {
   pantry.replaceData({ version: 1, items: [], movements: [] });
@@ -22,6 +23,27 @@ test('create, adjust, clamp at zero, and undo restores exact quantity', () => {
   const current = get(pantry).items[0];
   assert.equal(current.quantity, 3);
   assert.equal(pantry.undoMovement(used.id), false, 'cannot undo twice');
+});
+
+test('new items default to lowThreshold 0 (no Low warning, Out at 0 still applies) unless specified', () => {
+  const { item } = pantry.createItem({ name: 'Rice' }, 2);
+  assert.equal(item.lowThreshold, 0);
+  assert.equal(stockStatus({ quantity: 1, lowThreshold: item.lowThreshold }), 'ok');
+  assert.equal(stockStatus({ quantity: 0, lowThreshold: item.lowThreshold }), 'out');
+
+  const explicit = pantry.createItem({ name: 'Pasta', lowThreshold: 3 }, 2).item;
+  assert.equal(explicit.lowThreshold, 3);
+  assert.equal(stockStatus(explicit), 'low');
+
+  const queuedNew = pantry.applyScanQueue(
+    [{
+      key: '012345678905', barcode: '012345678905', name: 'Beans', brand: '', size: '', image: '',
+      lowThreshold: 0, count: 1, nameEdited: false, lookupState: 'done', createdAt: 1, updatedAt: 1
+    }],
+    'low-default-batch'
+  );
+  assert.equal(queuedNew.createdItems, 1);
+  assert.equal(get(pantry).items.find((entry) => entry.barcode === '012345678905')?.lowThreshold, 0);
 });
 
 test('lookup by normalized barcode finds matching pantry item', () => {

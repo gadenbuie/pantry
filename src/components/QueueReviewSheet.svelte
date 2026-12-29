@@ -251,7 +251,7 @@
         </label>
       </div>
       <div class="threshold-row">
-        <span>Low-stock alert at</span>
+        <span>{current.lowThreshold === 0 ? 'Low-stock warning: off' : 'Low-stock alert at'}</span>
         <div class="mini-stepper">
           <button type="button" aria-label="Lower alert threshold" disabled={current.lowThreshold <= 0} on:click={() => scanQueue.updateItem(current.key, { lowThreshold: Math.max(0, current.lowThreshold - 1) })}>
             <Icon name="minus" size={16} />

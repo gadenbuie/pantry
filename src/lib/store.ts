@@ -162,7 +162,7 @@ function createPantryStore() {
         image: input.image && /^https?:\/\//.test(input.image) ? input.image : '',
         barcode: input.barcode ? normalizeBarcode(input.barcode) || undefined : undefined,
         quantity,
-        lowThreshold: cleanNumber(input.lowThreshold, 1, 0, 999),
+        lowThreshold: cleanNumber(input.lowThreshold, 0, 0, 999),
         createdAt: now,
         updatedAt: now
       };
@@ -238,7 +238,7 @@ function createPantryStore() {
               image: /^https?:\/\//.test(entry.image) ? entry.image : '',
               ...(barcode ? { barcode } : {}),
               quantity: count,
-              lowThreshold: cleanNumber(entry.lowThreshold, 1, 0, 999),
+              lowThreshold: cleanNumber(entry.lowThreshold, 0, 0, 999),
               createdAt: now,
               updatedAt: now
             };

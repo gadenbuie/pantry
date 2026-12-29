@@ -131,6 +131,7 @@ test('queue sanitizer rejects malformed payloads and recovers interrupted state 
   assert.equal(clean.items[0].count, 6);
   assert.equal(clean.items[0].lookupState, 'done');
   assert.equal(clean.items[1].count, 1, 'invalid manual count falls back to one');
+  assert.equal(clean.items[1].lowThreshold, 0, 'new queue items default low warning to 0');
   assert.equal(clean.items[1].lookupState, 'idle', 'interrupted lookup resets to idle so it can retry');
   assert.equal(clean.reviewIndex, 1, 'review index clamps to last item');
   assert.equal(clean.batchId, 'saved-batch');

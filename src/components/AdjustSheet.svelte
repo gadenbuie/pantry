@@ -22,7 +22,7 @@
   let nameEdited = Boolean(initialName);
   let brand = product?.brand ?? '';
   let size = product?.size ?? '';
-  let lowThreshold = 1;
+  let lowThreshold = 0;
   let manualBarcode = barcode;
   let nameError = '';
   let shelfRemaining = 0;
@@ -280,7 +280,7 @@
         </label>
       {/if}
       <label class="field threshold-field">
-        <span>Warn me when {Math.max(0, lowThreshold)} or fewer remain</span>
+        <span>{lowThreshold === 0 ? 'Low-stock warning is off (items still show Out at 0)' : `Warn me when ${lowThreshold} or fewer remain`}</span>
         <div class="threshold-control">
           <span class="muted-note">Low-stock alert at</span>
           <div class="mini-stepper">

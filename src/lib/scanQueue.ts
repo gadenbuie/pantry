@@ -81,7 +81,7 @@ export function sanitizeScanQueue(raw: unknown): ScanQueueData | null {
       brand: cleanText(entry.brand, 100),
       size: cleanText(entry.size, 80),
       image: cleanImage(entry.image),
-      lowThreshold: cleanInt(entry.lowThreshold, 1, 0, 999),
+      lowThreshold: cleanInt(entry.lowThreshold, 0, 0, 999),
       count: cleanInt(entry.count, 1, 1, 9999),
       nameEdited: Boolean(entry.nameEdited),
       // An interrupted lookup from before a reload should be retried.
@@ -140,7 +140,7 @@ export function addScanToQueue(queue: ScanQueueData, input: QueueScanInput, now 
       brand: cleanText(input.brand, 100),
       size: cleanText(input.size, 80),
       image: cleanImage(input.image),
-      lowThreshold: cleanInt(input.lowThreshold, 1, 0, 999),
+      lowThreshold: cleanInt(input.lowThreshold, 0, 0, 999),
       count,
       nameEdited: Boolean(input.nameEdited),
       lookupState: input.lookupState ?? (barcode ? 'idle' : 'done'),

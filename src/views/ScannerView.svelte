@@ -370,7 +370,7 @@
         brand: existing?.brand ?? '',
         size: existing?.size ?? '',
         image: existing?.image ?? '',
-        lowThreshold: existing?.lowThreshold ?? 1,
+        lowThreshold: existing?.lowThreshold ?? 0,
         lookupState: existing ? 'done' : 'idle'
       });
       lastQueuedKey = result.key;
