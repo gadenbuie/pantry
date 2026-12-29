@@ -372,6 +372,15 @@
       transform: translateY(2px) scale(0.88);
       box-shadow: 0 1px 3px rgba(27, 79, 114, 0.12), inset 0 2px 4px rgba(27, 79, 114, 0.16);
     }
+    .pantry-sticky .header-actions .search-toggle.active:hover {
+      transform: none;
+      background: #d3e5ee;
+      box-shadow: inset 0 1px 3px rgba(27, 79, 114, 0.18);
+    }
+    .pantry-sticky .header-actions .search-toggle.active:hover:active {
+      transform: translateY(2px) scale(0.88);
+      box-shadow: 0 1px 3px rgba(27, 79, 114, 0.12), inset 0 2px 4px rgba(27, 79, 114, 0.16);
+    }
   }
   .search-toggle.active {
     background: var(--ice);
