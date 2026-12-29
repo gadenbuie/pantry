@@ -60,12 +60,6 @@
   let undoStack: string[] = [];
   let undoNotice = '';
   let undoNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let motionNeedsPermission = false;
-  let lastMotionSample: { x: number; y: number; z: number; at: number } | null = null;
-  let shakeFirstPeakAt = 0;
-  let shakeLastPeakAt = 0;
-  let shakePeakCount = 0;
-  let lastShakeUndoAt = 0;
 
   $: queueItems = $scanQueue.items;
   $: totalQueuedUnits = queueItems.reduce((sum, item) => sum + item.count, 0);
@@ -80,13 +74,9 @@
     if (soundOn) ensureAudio();
     scanQueue.refreshPendingLookups();
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('devicemotion', handleDeviceMotion);
-    const motionCtor = window.DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
-    motionNeedsPermission = Boolean(motionCtor?.requestPermission);
     void startCamera();
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('devicemotion', handleDeviceMotion);
       if (undoNoticeTimer) clearTimeout(undoNoticeTimer);
     };
   });
@@ -551,59 +541,6 @@
     playUndoFeedback();
   }
 
-  async function enableShakeToUndo() {
-    const motionCtor = window.DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
-    if (!motionCtor?.requestPermission) {
-      motionNeedsPermission = false;
-      return;
-    }
-    try {
-      const result = await motionCtor.requestPermission();
-      if (result === 'granted') {
-        motionNeedsPermission = false;
-        toasts.push({ text: 'Shake to undo is on', detail: 'Shake your phone to undo the last scan.' }, 2600);
-      } else {
-        toasts.push({ text: 'Motion access is off', detail: 'Use the Undo button to undo a scan.' }, 3000);
-      }
-    } catch {
-      toasts.push({ text: "Couldn't turn on motion", detail: 'Use the Undo button instead.' }, 3000);
-    }
-  }
-
-  function handleDeviceMotion(event: DeviceMotionEvent) {
-    if (destroyed || reviewOpen || mode !== 'add' || document.hidden || queueItems.length === 0) {
-      lastMotionSample = null;
-      return;
-    }
-    const linear = event.acceleration;
-    const useLinear = Boolean(linear && (linear.x !== null || linear.y !== null || linear.z !== null));
-    const a = useLinear ? linear : event.accelerationIncludingGravity;
-    if (!a || a.x === null || a.y === null || a.z === null) return;
-
-    const now = Date.now();
-    const prev = lastMotionSample;
-    lastMotionSample = { x: a.x, y: a.y, z: a.z, at: now };
-    if (!prev || now - prev.at > 500) return;
-    const delta = Math.hypot(a.x - prev.x, a.y - prev.y, a.z - prev.z);
-    const threshold = useLinear ? 18 : 24;
-    if (delta < threshold || now - shakeLastPeakAt < 110) return;
-
-    if (now - shakeFirstPeakAt > 800) {
-      shakeFirstPeakAt = now;
-      shakePeakCount = 1;
-    } else {
-      shakePeakCount += 1;
-    }
-    shakeLastPeakAt = now;
-
-    if (shakePeakCount >= 2) {
-      shakePeakCount = 0;
-      if (now - lastShakeUndoAt < 1800) return;
-      lastShakeUndoAt = now;
-      undoLastScan();
-    }
-  }
-
   function openManualItem() {
     manualError = '';
     manualCodeOpen = false;
@@ -700,19 +637,12 @@
               {:else}
                 <div class="last-scan-pill" aria-live="polite">
                   <Icon name="undo" size={16} />
-                  <span>{undoNotice || 'Shake or tap Undo for the last scan'}</span>
+                  <span>{undoNotice || 'Tap Undo to undo your last scan'}</span>
                 </div>
               {/if}
-              <div class="scan-undo-actions">
-                {#if motionNeedsPermission}
-                  <button type="button" class="shake-enable-btn" on:click={enableShakeToUndo} title="Enable shake to undo">
-                    <Icon name="shake" size={16} /><span>Shake</span>
-                  </button>
-                {/if}
-                <button type="button" class="undo-scan-btn" on:click={undoLastScan}>
-                  <Icon name="undo" size={16} /><span>Undo</span>
-                </button>
-              </div>
+              <button type="button" class="undo-scan-btn" on:click={undoLastScan}>
+                <Icon name="undo" size={16} /><span>Undo</span>
+              </button>
             </div>
           {/if}
           <button type="button" class="queue-dock-card" on:click={() => openQueueReview()}>
@@ -992,11 +922,8 @@
 
   .queue-dock-wrap { max-width: 500px; margin: 0 auto 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   .last-scan-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .scan-undo-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  .undo-scan-btn, .shake-enable-btn { min-height: 44px; border: 0; border-radius: 999px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); white-space: nowrap; }
-  .undo-scan-btn { background: #ffffff; color: var(--petrol); }
-  .shake-enable-btn { background: #dce9ee; color: var(--petrol); }
-  .undo-scan-btn:active, .shake-enable-btn:active { transform: translateY(1px); }
+  .undo-scan-btn { min-height: 44px; flex-shrink: 0; border: 0; border-radius: 999px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); white-space: nowrap; background: #ffffff; color: var(--petrol); }
+  .undo-scan-btn:active { transform: translateY(1px); }
   .last-scan-pill { flex: 1; min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 7px; background: #ffffff; color: var(--ink); border-radius: 999px; padding: 7px 12px; min-height: 44px; font-size: 0.8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); }
   .last-scan-pill > :first-child { color: var(--petrol); flex-shrink: 0; }
   .last-scan-pill.no-match > :first-child { color: var(--danger); }
