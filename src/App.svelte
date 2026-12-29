@@ -7,6 +7,7 @@
   import ItemSheet from './components/ItemSheet.svelte';
   import AdjustSheet from './components/AdjustSheet.svelte';
   import SettingsSheet from './components/SettingsSheet.svelte';
+  import Sheet from './components/Sheet.svelte';
   import ToastHost from './components/ToastHost.svelte';
   import PantryView from './views/PantryView.svelte';
   import InsightsView from './views/InsightsView.svelte';
@@ -16,6 +17,7 @@
   let scanMode: ScanMode | null = null;
   let selectedItemId: string | null = null;
   let settingsOpen = false;
+  let shopMenuOpen = false;
   let pickingShopping = false;
   let manualAdd: { open: boolean; name: string } = { open: false, name: '' };
   let manualKey = 0;
@@ -23,8 +25,18 @@
   function startScan(mode: ScanMode) {
     selectedItemId = null;
     settingsOpen = false;
+    shopMenuOpen = false;
     manualAdd = { open: false, name: '' };
     scanMode = mode;
+  }
+
+  function startShoppingPlan() {
+    shopMenuOpen = false;
+    if (view !== 'pantry') {
+      view = 'pantry';
+      window.scrollTo({ top: 0 });
+    }
+    pickingShopping = true;
   }
 
   function openManual(name = '') {
@@ -60,7 +72,7 @@
       </button>
     </nav>
 
-    <div class="side-links side-scan-links" role="group" aria-label="Scan barcode">
+    <div class="side-links side-scan-links" role="group" aria-label="Pantry actions">
       <button type="button" class:active={scanMode === 'add'} on:click={() => startScan('add')}>
         <Icon name="plus" size={20} /><span>Put away</span>
         {#if $scanQueue.items.length > 0}<span class="rail-queue-badge">{$scanQueue.items.length}</span>{/if}
@@ -68,8 +80,8 @@
       <button type="button" class:active={scanMode === 'use'} on:click={() => startScan('use')}>
         <Icon name="minus" size={20} /><span>Use an item</span>
       </button>
-      <button type="button" class:active={scanMode === 'check'} on:click={() => startScan('check')}>
-        <Icon name="barcode" size={20} /><span>Check stock</span>
+      <button type="button" class:active={shopMenuOpen} aria-haspopup="dialog" aria-expanded={shopMenuOpen} on:click={() => (shopMenuOpen = true)}>
+        <Icon name="cart" size={20} /><span>Shop</span>
       </button>
     </div>
 
@@ -103,7 +115,7 @@
   </main>
 
   {#if view === 'pantry' && !pickingShopping}
-    <div class="scan-dock" role="group" aria-label="Scan barcode">
+    <div class="scan-dock" role="group" aria-label="Pantry actions">
       <button type="button" class="dock-btn dock-add" aria-label={$scanQueue.items.length > 0 ? `Put away — ${$scanQueue.items.length} queued products to review` : 'Put away — scan items to add'} on:click={() => startScan('add')}>
         {#if $scanQueue.items.length > 0}<span class="dock-queue-badge">{$scanQueue.items.length}</span>{/if}
         <span class="dock-medallion"><Icon name="plus" size={19} strokeWidth={2.6} /></span>
@@ -113,13 +125,36 @@
         <span class="dock-medallion"><Icon name="minus" size={19} strokeWidth={2.6} /></span>
         <span class="dock-label">Use</span>
       </button>
-      <button type="button" class="dock-btn dock-check" aria-label="Check stock — scan without changing counts" on:click={() => startScan('check')}>
-        <span class="dock-medallion"><Icon name="barcode" size={19} strokeWidth={2.3} /></span>
-        <span class="dock-label">Check</span>
+      <button type="button" class="dock-btn dock-shop" aria-label="Shop — plan a shopping list or check stock at the store" aria-haspopup="dialog" aria-expanded={shopMenuOpen} on:click={() => (shopMenuOpen = true)}>
+        <span class="dock-medallion"><Icon name="cart" size={19} strokeWidth={2.3} /></span>
+        <span class="dock-label">Shop</span>
       </button>
     </div>
   {/if}
 </div>
+
+{#if shopMenuOpen}
+  <Sheet title="Shop" subtitle="Plan your shopping list or check stock in the store" className="shop-menu-sheet" onClose={() => (shopMenuOpen = false)}>
+    <div class="shop-options">
+      <button type="button" class="shop-option" on:click={startShoppingPlan}>
+        <span class="shop-option-icon"><Icon name="check" size={22} strokeWidth={2.5} /></span>
+        <span class="shop-option-copy">
+          <strong>Plan</strong>
+          <small>Pick items from your pantry for the shopping list</small>
+        </span>
+        <Icon name="chevron-right" size={18} />
+      </button>
+      <button type="button" class="shop-option" on:click={() => startScan('check')}>
+        <span class="shop-option-icon"><Icon name="barcode" size={22} /></span>
+        <span class="shop-option-copy">
+          <strong>Check</strong>
+          <small>Scan barcodes at the store to see what's at home</small>
+        </span>
+        <Icon name="chevron-right" size={18} />
+      </button>
+    </div>
+  </Sheet>
+{/if}
 
 {#if selectedItemId}
   <ItemSheet itemId={selectedItemId} onClose={() => (selectedItemId = null)} />
@@ -217,13 +252,21 @@
     box-shadow: 0 6px 14px -5px rgba(200, 60, 42, 0.46), inset 0 1px 1px rgba(255, 255, 255, 0.26), inset 0 -3px 5px rgba(102, 24, 14, 0.28);
   }
   .dock-use .dock-medallion { background: rgba(255, 255, 255, 0.2); color: #fff; }
-  .dock-check {
+  .dock-shop {
     background-color: var(--ice);
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.14) 100%);
     color: var(--petrol);
     box-shadow: 0 6px 14px -6px rgba(27, 79, 114, 0.24), inset 0 1px 1px rgba(255, 255, 255, 0.8), inset 0 -3px 5px rgba(27, 79, 114, 0.12);
   }
-  .dock-check .dock-medallion { background: #fff; color: var(--petrol); box-shadow: 0 2px 5px rgba(27, 79, 114, 0.12); }
+  .dock-shop .dock-medallion { background: #fff; color: var(--petrol); box-shadow: 0 2px 5px rgba(27, 79, 114, 0.12); }
+  .shop-options { display: flex; flex-direction: column; gap: 10px; }
+  .shop-option { width: 100%; display: flex; align-items: center; gap: 13px; min-height: 78px; padding: 14px; border: 0; border-radius: 18px; background: var(--ice-soft); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+  .shop-option:hover { background: var(--ice); }
+  .shop-option-icon { width: 46px; height: 46px; border-radius: 14px; background: #fff; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; box-shadow: 0 2px 6px rgba(27, 79, 114, 0.08); }
+  .shop-option-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; color: var(--ink); }
+  .shop-option-copy strong { font-size: 1.05rem; font-weight: 800; color: var(--ink); }
+  .shop-option-copy small { font-size: 0.84rem; color: var(--muted); line-height: 1.35; }
+  .shop-option > :global(svg:last-child) { color: var(--petrol); flex-shrink: 0; }
 
   @media (hover: hover) {
     .dock-btn:hover { filter: brightness(1.05); }
@@ -238,7 +281,7 @@
   .dock-use:active {
     box-shadow: 0 2px 6px -3px rgba(200, 60, 42, 0.42), inset 0 2px 5px rgba(102, 24, 14, 0.28);
   }
-  .dock-check:active {
+  .dock-shop:active {
     box-shadow: 0 2px 6px -4px rgba(27, 79, 114, 0.2), inset 0 2px 5px rgba(27, 79, 114, 0.16);
   }
   @media (prefers-reduced-motion: reduce) {

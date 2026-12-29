@@ -160,34 +160,17 @@
       <button type="button" class="text-btn demo-link" on:click={onLoadDemo}><Icon name="sparkles" size={15} /> Or explore with sample pantry data</button>
     </section>
   {:else}
-    {#if pickMode}
-      <div class="pick-banner" role="status">
-        <Icon name="check" size={17} strokeWidth={2.6} />
-        <span>Tap items to check or uncheck them for your shopping list.</span>
-      </div>
-    {/if}
     <div class="results-bar">
       <span>{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}</span>
-      <div class="results-right">
-        <button
-          type="button"
-          class="pick-toggle-btn"
-          class:active={pickMode}
-          aria-pressed={pickMode}
-          on:click={() => (pickMode = !pickMode)}
-        >
-          <Icon name="check" size={16} strokeWidth={2.5} /> {pickMode ? 'Stop picking' : 'Pick for list'}
-        </button>
-        <label class="sort-select">
-          <span class="sr-only">Sort items by</span>
-          <select bind:value={sort}>
-            <option value="name">Name</option>
-            <option value="quantity">Lowest quantity</option>
-            <option value="recent">Recently updated</option>
-            <option value="usage">Most used</option>
-          </select>
-        </label>
-      </div>
+      <label class="sort-select">
+        <span class="sr-only">Sort items by</span>
+        <select bind:value={sort}>
+          <option value="name">Name</option>
+          <option value="quantity">Lowest quantity</option>
+          <option value="recent">Recently updated</option>
+          <option value="usage">Most used</option>
+        </select>
+      </label>
     </div>
 
     {#if visibleItems.length === 0}
@@ -342,11 +325,6 @@
   .filter-chip.active span { color: rgba(255,255,255,0.88); }
   .filter-chip .badge-warn { background: var(--amber-strong-bg); color: var(--amber-strong-ink); border-radius: 99px; padding: 1px 7px; font-weight: 800; }
   .results-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 2px 2px 8px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
-  .results-right { display: flex; align-items: center; gap: 10px; }
-  .pick-toggle-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 38px; padding: 6px 12px; border: 0; border-radius: 999px; background: #fff; color: var(--petrol); font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.06); white-space: nowrap; }
-  .pick-toggle-btn.active { background: var(--petrol); color: #fff; }
-  .pick-banner { display: flex; align-items: center; gap: 8px; background: var(--ice-soft); color: var(--petrol); border-radius: 13px; padding: 10px 13px; margin: 2px 0 8px; font-size: 0.82rem; font-weight: 650; line-height: 1.35; }
-  .pick-banner > :global(svg) { flex-shrink: 0; }
   .pantry-card.picked { box-shadow: 0 0 0 2px rgba(27, 79, 114, 0.3), 0 2px 8px rgba(27, 79, 114, 0.06); }
   .pick-controls { position: relative; display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 46px; min-width: 86px; padding: 3px 9px 3px 10px; border-radius: 13px; background: #f0f6f9; cursor: pointer; flex-shrink: 0; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
   .pick-controls.checked { background: var(--ice); }
