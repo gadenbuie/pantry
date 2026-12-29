@@ -1,0 +1,60 @@
+# AGENTS.md — Pantry Scanner
+
+## Product goals & priorities
+
+Phone-first household pantry tracker built with Svelte 5, TypeScript, and Vite. Keep architecture simple and runtime dependencies minimal. The primary goal is low-friction scanning for someone in the middle of putting groceries away or using an item.
+
+Core workflows:
+- **Put away (Add):** choose Add first, scan repeatedly, confirm quantity (default 1), auto-resume scanning without restarting the camera.
+- **Use:** choose Use first, scan, confirm count, clamp at 0, and offer Undo. Scanning an untracked item in Use mode saves it and records that first use.
+- **Check at the store:** launched via the barcode icon in pantry search (`Check` mode); show home stock without mutating it unless Add/Use is tapped.
+- **Planning & insights:** low/out filters, shareable shopping list, 7-day usage totals, 4-week weekly pace, item history, and JSON backup/restore.
+
+User priorities: minimize decisions without removing control; touch targets should be large and forgiving; preserve user-typed names when product lookup resolves later.
+
+## Architecture & structure
+
+- `src/App.svelte` — shell, desktop sidebar / mobile bottom nav, modal orchestration, opens `ScannerView`.
+- `src/views/` — `PantryView`, `ScannerView` (owns camera + decoder + candidate sheet), `InsightsView`.
+- `src/components/` — sheets, item detail/edit, confirmation adjustment (`AdjustSheet`), shopping list, settings, toasts, icons/images.
+- `src/lib/pantry.ts` — pure logic: normalization, GS1 checksum, stock status, filters/sorting, usage averages, shopping text.
+- `src/lib/store.ts` — Svelte store, localStorage persistence, CRUD, clamped adjustments, exact undo via reversal movements.
+- `src/lib/lookup.ts` — Open Food Facts v3.6 lookup (`product_type=all`), in-flight dedupe, local cache. Only cache true product misses, never network/rate-limit errors; accept `success_with_warnings`.
+- `src/lib/scanner.ts` — native Android Chromium `BarcodeDetector` + lazy ZXing 1D reader over one shared stream.
+- `src/lib/profile.ts` — `dev` vs `prod` storage key namespaces (`pantry-dev-*` vs `pantry-prod-*`).
+
+## Barcode & product lookup rules (researched decisions)
+
+Do not casually swap in `html5-qrcode`, UPCitemdb trial, or native-only scanning. See `docs/barcode-research.md` for sources.
+- iOS Safari lacks usable native `BarcodeDetector`; lazy ZXing 1D runs on iOS/other browsers. Lazy chunks are precached for offline scanning.
+- Restrict to UPC-A/EAN-13/EAN-8, validate GS1 check digits, require 2 matching live reads, dedupe after resume. Own `MediaStream` and canvas loop; keep camera mounted behind confirmation sheet.
+- Manual barcode, photo-file decoding, and barcode-free manual items must remain available as fallbacks.
+- Do not use UPCitemdb trial from browser code (CORS blocked). Keep Open Food Facts attribution in Settings.
+
+## Storage profiles & LAN HTTPS
+
+Data lives in **browser localStorage on the device running the UI**, not on the file server. Browsers partition localStorage by exact origin (`scheme + host + port`) and iOS Home Screen apps can have separate containers from Safari tabs.
+
+- `npm run dev` / `npm run dev:lan` → **dev profile**, fixed port **5174** (strict), keys `pantry-dev-*`, amber Dev data banner. Port 5173 belongs to an unrelated local project.
+- `npm run lan` → builds production and serves **personal/production profile**, fixed port **8443** (strict), keys `pantry-prod-*`, includes PWA service worker.
+- `scripts/lan-cert.mjs` manages a local root CA and IP/DNS SAN server certs in `.lan-certs/` (gitignored, keys `0600`, reissues server cert when SANs change). Only public `Pantry-Local-RootCA.crt` may be served (`/lan-root-ca.crt`); middleware and `fs.deny` block private keys/certs. Never commit certificates or keys.
+
+## UI & accessibility conventions
+
+- Warm cream/green visual style; **no thin perimeter (“fingernail”) borders** on cards, pills, inputs, or steppers. Use filled surfaces and soft shadows; keep focus-visible outlines.
+- Active navigation uses a clear filled tint + bold text (no extra indicator dots); expose `aria-current="page"`. Keep central Scan styled as an action.
+- Sheets always set explicit dark ink text (`--ink`) so white-on-white cannot inherit from dark scanner UI.
+- Keep `touch-action: manipulation` and `dblclick` prevention on buttons/quantity controls so rapid iOS taps neither zoom nor get swallowed; never disable pinch-to-zoom globally.
+- Inputs on iOS use ≥16px font size and `appearance: none` to avoid focus zoom and native bevel borders.
+
+## Verification & commits
+
+```bash
+npm run check   # svelte-check, must pass with zero warnings
+npm test        # node:test unit tests
+npm run build   # verifies PWA asset manifest and lazy chunks
+```
+
+For UI changes, also sanity-check mobile (~390×844) and desktop widths. Keep tests pure Node (`tests/*.test.ts`); do not add heavyweight test dependencies for simple logic.
+
+**Commit atomically when completing tasks** (user standing request). Stage all related changes in one commit and leave a clean working tree. If 1Password SSH signing fails, use a scoped `git -c commit.gpgSign=false commit ...` without altering global Git config. Do not stop the running LAN dev server on 5174 unless asked.
