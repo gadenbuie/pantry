@@ -79,7 +79,7 @@
   .stock-note.low { background: #fbf0d6; color: #8b5b11; }
   .scan-bought-btn { margin-top: 20px; }
   .all-good { text-align: center; padding: 24px 12px 18px; }
-  .good-icon { width: 64px; height: 64px; border-radius: 20px; background: #e4f2e8; color: var(--green); display: grid; place-items: center; margin: 0 auto 12px; }
+  .good-icon { width: 64px; height: 64px; border-radius: 20px; background: #e6f0f5; color: var(--petrol); display: grid; place-items: center; margin: 0 auto 12px; }
   .all-good h3 { margin: 0 0 6px; font-size: 1.05rem; }
   .all-good p { margin: 0; color: var(--muted); font-size: 0.86rem; line-height: 1.45; }
 </style>

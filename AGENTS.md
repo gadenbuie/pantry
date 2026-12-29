@@ -41,7 +41,8 @@ Data lives in **browser localStorage on the device running the UI**, not on the 
 
 ## UI & accessibility conventions
 
-- Warm cream/green visual style; **no thin perimeter (“fingernail”) borders** on cards, pills, inputs, or steppers. Use filled surfaces and soft shadows; keep focus-visible outlines.
+- Visual world (chosen via Impeccable, documented in `DESIGN.md` and `.impeccable/design.json`): cool mist ground (`#f1f5f5`), enamel petrol (`#1b4f72`) and coral (`#c83c2a`) action blocks with ice-blue (`#dce9ee` / `#e6f0f5`) secondary fills, self-hosted **Sofia Sans** (`public/fonts/sofia-sans/`), white cards, Low badges in solid amber-gold (`#f7c948`) and Out in solid coral (`#c83c2a`). Toasts use a **light white surface** with dark ink text (not a dark filled surface).
+- **No thin perimeter (“fingernail”) borders** on cards, pills, inputs, or steppers. Use filled surfaces and soft blue-tinted shadows; keep focus-visible outlines. No left-side accent bars on rounded cards, no eyebrow/kicker labels above headings.
 - Active navigation uses a clear filled tint + bold text (no extra indicator dots); expose `aria-current="page"`. Keep central Scan styled as an action.
 - Sheets always set explicit dark ink text (`--ink`) so white-on-white cannot inherit from dark scanner UI.
 - Keep `touch-action: manipulation` and `dblclick` prevention on buttons/quantity controls so rapid iOS taps neither zoom nor get swallowed; never disable pinch-to-zoom globally.

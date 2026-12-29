@@ -1,22 +1,49 @@
+@font-face {
+  font-family: 'Sofia Sans';
+  font-style: normal;
+  font-weight: 500 800;
+  font-display: swap;
+  src: url('/fonts/sofia-sans/sofia-sans-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Sofia Sans';
+  font-style: normal;
+  font-weight: 500 800;
+  font-display: swap;
+  src: url('/fonts/sofia-sans/sofia-sans-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  color: #1c2b23;
-  background: #f6f4ed;
+  font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: #18242d;
+  background: #f1f5f5;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --bg: #f6f4ed;
-  --surface: #fdfcf9;
-  --surface-muted: #f3f4ee;
-  --ink: #1c2b23;
-  --ink-soft: #35473d;
-  --muted: #6f7b73;
-  --green: #1f5a43;
-  --green-dark: #174634;
-  --line: #dfe3dc;
-  --line-soft: #eaede7;
-  --danger: #b84735;
-  --amber: #d89a2b;
+  --font-sans: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --bg: #f1f5f5;
+  --surface: #ffffff;
+  --surface-muted: #e6f0f5;
+  --ink: #18242d;
+  --ink-soft: #2c4859;
+  --muted: #4b5a63;
+  --petrol: #1b4f72;
+  --petrol-dark: #143e5a;
+  --coral: #c83c2a;
+  --coral-bright: #d94f3d;
+  --coral-tint: #fbe1dc;
+  --ice: #dce9ee;
+  --ice-soft: #e6f0f5;
+  --green: #1b4f72;
+  --green-dark: #143e5a;
+  --line: #d5e1e7;
+  --line-soft: #e8eff3;
+  --danger: #c83c2a;
+  --amber: #d9930d;
+  --amber-strong-bg: #f7c948;
+  --amber-strong-ink: #4f3000;
 }
 
 * { box-sizing: border-box; }
@@ -62,20 +89,20 @@ img { max-width: 100%; }
   min-height: calc(68px + env(safe-area-inset-top, 0px));
   margin: 0 -16px 18px;
   padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
-  background: rgba(246, 244, 237, 0.92);
+  background: rgba(241, 245, 245, 0.92);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
 .header-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.header-logo { width: 32px; height: 32px; border-radius: 9px; display: block; flex-shrink: 0; box-shadow: 0 2px 7px rgba(31, 90, 67, 0.16); }
-.sticky-page-header h1 { margin: 0; font-size: clamp(1.35rem, 4.5vw, 1.6rem); letter-spacing: -0.03em; line-height: 1.2; }
+.header-logo { width: 32px; height: 32px; border-radius: 9px; display: block; flex-shrink: 0; box-shadow: 0 2px 7px rgba(27, 79, 114, 0.16); }
+.sticky-page-header h1 { margin: 0; font-size: 1.6rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2; }
 .header-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
 .card {
   background: var(--surface);
   border: 0;
-  border-radius: 22px;
-  box-shadow: 0 3px 14px rgba(24, 42, 32, 0.05);
+  border-radius: 20px;
+  box-shadow: 0 3px 12px rgba(27, 79, 114, 0.055);
 }
 
 .primary-btn, .secondary-btn, .danger-btn {
@@ -97,9 +124,9 @@ img { max-width: 100%; }
 .primary-btn:hover { background: var(--green-dark); }
 .primary-btn:active, .secondary-btn:active { transform: scale(0.99); }
 .primary-btn:disabled, .secondary-btn:disabled { opacity: 0.45; cursor: default; }
-.secondary-btn { background: #eef2ed; color: var(--ink); }
-.secondary-btn:hover { background: #e3ebe4; }
-.danger-btn { background: #c64938; color: #fff; }
+.secondary-btn { background: #e6f0f5; color: var(--petrol); }
+.secondary-btn:hover { background: #d9e9f2; }
+.danger-btn { background: #c83c2a; color: #fff; }
 .full { width: 100%; }
 
 .text-btn {
@@ -129,8 +156,8 @@ img { max-width: 100%; }
   cursor: pointer;
   flex-shrink: 0;
 }
-.icon-btn.outlined { background: #fff; color: var(--ink-soft); border: 0; box-shadow: 0 2px 8px rgba(24, 42, 32, 0.06); }
-.icon-btn.subtle { background: #f0f2ed; color: var(--ink-soft); }
+.icon-btn.outlined { width: 44px; height: 44px; border-radius: 999px; background: #fff; color: var(--ink); border: 0; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.07); }
+.icon-btn.subtle { background: #e6f0f5; color: var(--petrol); }
 
 @media (min-width: 960px) {
   .page { padding: 0 40px 60px; }

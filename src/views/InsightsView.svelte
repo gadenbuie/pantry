@@ -157,10 +157,10 @@
 
 <style>
   .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; margin-bottom: 16px; }
-  .stat-card { background: #e6f0e9; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; }
-  .stat-card:nth-child(2) { background: #f8eadf; }
-  .stat-card span { font-size: 0.8rem; font-weight: 650; color: #395b48; }
-  .stat-card:nth-child(2) span { color: #7a4d2e; }
+  .stat-card { background: #e3eff6; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; }
+  .stat-card:nth-child(2) { background: #fbe6e1; }
+  .stat-card span { font-size: 0.8rem; font-weight: 700; color: #1b4f72; }
+  .stat-card:nth-child(2) span { color: #9e3526; }
   .stat-card strong { font-size: 2rem; line-height: 1.15; letter-spacing: -0.04em; margin: 5px 0 2px; }
   .stat-card small { font-size: 0.72rem; color: var(--muted); }
   .pace-card { padding: 18px 16px; }
@@ -170,7 +170,7 @@
   .toggle-label { display: flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--muted); cursor: pointer; padding-top: 2px; flex-shrink: 0; white-space: nowrap; }
   .toggle-label input { accent-color: var(--green); width: 16px; height: 16px; }
   .pace-search { display: flex; align-items: center; gap: 8px; margin: 14px 0; background: var(--surface-muted); border-radius: 12px; padding: 0 12px; color: var(--muted); }
-  .pace-search input { border: 0; background: transparent; height: 42px; flex: 1; min-width: 0; font: inherit; font-size: 0.9rem; outline: none; color: var(--ink); }
+  .pace-search input { border: 0; background: transparent; height: 42px; flex: 1; min-width: 0; font: inherit; font-size: 1rem; outline: none; color: var(--ink); }
   .no-pace { text-align: center; padding: 16px 8px; }
   .no-pace p { margin: 0; font-size: 0.88rem; font-weight: 600; }
   .no-pace .hint { margin-top: 6px; font-size: 0.78rem; font-weight: 400; color: var(--muted); line-height: 1.45; }
@@ -183,8 +183,8 @@
   .pace-number { flex-shrink: 0; text-align: right; display: flex; flex-direction: column; }
   .pace-number strong { font-size: 1.25rem; letter-spacing: -0.03em; color: var(--green); }
   .pace-number span { font-size: 0.7rem; color: var(--muted); }
-  .pace-bar { height: 5px; background: #eef1ec; border-radius: 99px; margin-top: 8px; overflow: hidden; }
-  .pace-bar div { height: 100%; background: #6ea486; border-radius: 99px; }
+  .pace-bar { height: 6px; background: #e6f0f5; border-radius: 99px; margin-top: 8px; overflow: hidden; }
+  .pace-bar div { height: 100%; background: #1b4f72; border-radius: 99px; }
   .activity-section { margin-top: 24px; }
   .activity-heading { margin-bottom: 12px; }
   .history-group { margin-bottom: 14px; }
@@ -194,12 +194,12 @@
   .movement-row:last-child { border-bottom: 0; }
   .movement-row.undone { opacity: 0.55; }
   .delta-pill { width: 38px; height: 32px; border-radius: 9px; display: grid; place-items: center; font-weight: 750; font-size: 0.84rem; flex-shrink: 0; }
-  .delta-pill.pos { background: #e3f1e8; color: #286846; }
-  .delta-pill.neg { background: #faeee8; color: #a5532d; }
+  .delta-pill.pos { background: #e3f0f7; color: #1b4f72; }
+  .delta-pill.neg { background: #fbe5e0; color: #a82c1b; }
   .movement-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .movement-copy strong { font-size: 0.87rem; overflow-wrap: anywhere; }
   .movement-copy span { font-size: 0.73rem; color: var(--muted); }
-  .row-undo { width: 36px; height: 36px; border: 0; background: #f1f3ef; border-radius: 10px; color: var(--ink-soft); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
+  .row-undo { width: 36px; height: 36px; border: 0; background: #e6f0f5; border-radius: 10px; color: var(--petrol); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
   .insight-empty { text-align: center; padding: 34px 22px; color: var(--green); }
   .insight-empty h2 { color: var(--ink); font-size: 1.2rem; margin: 12px 0 6px; }
   .insight-empty p { color: var(--muted); font-size: 0.87rem; line-height: 1.5; margin: 0 auto 18px; max-width: 380px; }

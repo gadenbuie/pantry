@@ -124,11 +124,11 @@
 </Sheet>
 
 <style>
-  .storage-card { background: #eef5ef; border: 0; border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+  .storage-card { background: #eef5f9; border: 0; border-radius: 16px; padding: 14px; margin-bottom: 12px; }
   .storage-card.dev { background: #fff7e4; border-color: #f0dfb6; }
   .storage-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .storage-card-top strong { font-size: 0.93rem; }
-  .storage-card-top span { font-size: 0.65rem; font-weight: 800; letter-spacing: 0.08em; padding: 4px 7px; border-radius: 7px; background: #dcece2; color: var(--green); }
+  .storage-card-top span { font-size: 0.65rem; font-weight: 800; letter-spacing: 0.08em; padding: 4px 7px; border-radius: 7px; background: #dceaf3; color: var(--petrol); }
   .storage-card.dev .storage-card-top span { background: #f7e4b5; color: #75500c; }
   dl { margin: 10px 0; display: flex; flex-direction: column; gap: 5px; }
   dl > div { display: flex; gap: 10px; font-size: 0.77rem; }
@@ -136,15 +136,15 @@
   dd { margin: 0; color: var(--ink-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; overflow-wrap: anywhere; }
   .storage-card p { margin: 0; font-size: 0.76rem; color: var(--muted); line-height: 1.45; }
   .cert-link { display: inline-block; margin-top: 10px; color: var(--green); font-size: 0.8rem; font-weight: 700; }
-  .privacy-card { display: flex; gap: 12px; background: #eef5ef; border-radius: 16px; padding: 14px; }
-  .privacy-icon { width: 40px; height: 40px; border-radius: 12px; background: #dcece2; color: var(--green); display: grid; place-items: center; flex-shrink: 0; }
+  .privacy-card { display: flex; gap: 12px; background: #eef5f9; border-radius: 16px; padding: 14px; }
+  .privacy-icon { width: 40px; height: 40px; border-radius: 12px; background: #dceaf3; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; }
   .privacy-card strong { font-size: 0.92rem; }
   .privacy-card p { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
   h3 { margin: 22px 0 4px; font-size: 0.92rem; }
   h3.spaced { margin-top: 26px; }
   .section-note { margin: 0 0 10px; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
   .button-stack { display: flex; flex-direction: column; gap: 8px; }
-  .setting-action { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: #f3f5f0; border-radius: 14px; padding: 12px 14px; color: var(--ink); font: inherit; cursor: pointer; text-align: left; min-height: 62px; }
+  .setting-action { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: #f0f5f8; border-radius: 14px; padding: 12px 14px; color: var(--ink); font: inherit; cursor: pointer; text-align: left; min-height: 62px; }
   .setting-action > :first-child { color: var(--green); flex-shrink: 0; }
   .setting-action span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .setting-action strong { font-size: 0.9rem; }

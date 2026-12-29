@@ -340,15 +340,15 @@
     font-weight: 700;
     border-radius: 999px;
     padding: 5px 9px;
-    background: #e4f1e8;
-    color: #276544;
+    background: #e6f0f5;
+    color: #1b4f72;
   }
-  .status-pill.low { background: #fbf0d6; color: #8b5b11; }
-  .status-pill.out { background: #fbe6e2; color: #a53c2c; }
+  .status-pill.low { background: #f7c948; color: #4f3000; }
+  .status-pill.out { background: #c83c2a; color: #fff; }
   .mode-switch {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    background: #eef0eb;
+    background: #eef4f8;
     border-radius: 14px;
     padding: 4px;
     gap: 4px;
@@ -372,7 +372,7 @@
   .mode-switch button.active { background: #fff; color: var(--ink); box-shadow: 0 2px 8px rgba(20, 35, 27, 0.08); }
   .check-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .amount-card {
-    background: #eef1eb;
+    background: #eef4f8;
     border: 0;
     border-radius: 18px;
     padding: 16px;
@@ -403,7 +403,7 @@
     place-items: center;
     cursor: pointer;
   }
-  .stepper button:active { background: #eef4ef; }
+  .stepper button:active { background: #e6f0f5; }
   .stepper button:disabled { opacity: 0.32; cursor: default; }
   .stepper input {
     appearance: textfield;
@@ -431,16 +431,16 @@
     font-size: 0.88rem;
     cursor: pointer;
   }
-  .quick-chips button.active { background: #d9ecdf; color: var(--green); }
+  .quick-chips button.active { background: #dceaf3; color: var(--petrol); }
   .confirm-btn { min-height: 54px; font-size: 1rem; }
-  .use-btn { background: #c96b3b; }
-  .use-btn:hover { background: #b75d2f; }
+  .use-btn { background: #c83c2a; }
+  .use-btn:hover { background: #ad3222; }
   .center-btn { margin: 12px auto 0; }
   .unknown-banner {
     display: flex;
     align-items: center;
     gap: 12px;
-    background: #f2f5ee;
+    background: #eef5f9;
     border-radius: 16px;
     padding: 13px 14px;
     margin-bottom: 16px;
@@ -450,7 +450,7 @@
     height: 44px;
     flex-shrink: 0;
     border-radius: 12px;
-    background: #dfece3;
+    background: #e0eef6;
     color: var(--green);
     display: grid;
     place-items: center;
@@ -481,7 +481,7 @@
     appearance: none;
     -webkit-appearance: none;
     box-shadow: none;
-    background: #eef1eb;
+    background: #eef4f8;
     color: var(--ink);
     font: inherit;
     font-size: 1rem;
@@ -490,10 +490,10 @@
   .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .error-text { color: var(--danger); font-size: 0.8rem; }
   .threshold-field { margin-top: 2px; }
-  .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #eef1eb; border: 0; border-radius: 13px; padding: 6px 8px 6px 13px; }
+  .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #eef4f8; border: 0; border-radius: 13px; padding: 6px 8px 6px 13px; }
   .muted-note { font-size: 0.82rem; color: var(--muted); }
   .mini-stepper { display: flex; align-items: center; gap: 10px; }
-  .mini-stepper button { width: 38px; height: 38px; border-radius: 9px; border: 0; background: #e1e9e1; font: inherit; font-size: 1.2rem; font-weight: 700; color: var(--green); cursor: pointer; }
+  .mini-stepper button { width: 38px; height: 38px; border-radius: 9px; border: 0; background: #e6f0f5; font: inherit; font-size: 1.2rem; font-weight: 700; color: var(--petrol); cursor: pointer; }
   .mini-stepper strong { min-width: 20px; text-align: center; }
   .unttracked-note { margin-top: 16px; font-size: 0.84rem; color: var(--muted); line-height: 1.45; background: #fff8ea; border-radius: 12px; padding: 11px 13px; }
   @keyframes spin { to { transform: rotate(360deg); } }

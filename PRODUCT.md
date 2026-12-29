@@ -41,14 +41,15 @@ Low-friction repeated barcode scanning (camera stays alive between scans, quanti
 
 ## Brand Commitments
 
-- **Name:** Pantry (full title "Pantry · Scan & track" / "Pantry — Scan & Track"); manifest short name "Pantry". Existing jar icon (`public/icon.svg`, `public/icons/`) and PWA theme color `#f6f4ed`.
+- **Name:** Pantry (full title "Pantry · Scan & track" / "Pantry — Scan & Track"); manifest short name "Pantry". Existing jar icon (`public/icon.svg`, `public/icons/`) and PWA theme color `#f1f5f5`.
 - **Voice & tone:** Plain, direct, practical kitchen language ("Put away", "Use an item", "What's in your kitchen" heritage); avoid gimmicky gamification or judgmental nudges. UI should explain itself through clear titles and obvious design rather than descriptive taglines under page headers.
-- **Established UI identity constraints** (from `AGENTS.md`): warm cream/green palette; filled surfaces and soft shadows with no thin perimeter ("fingernail") borders on cards, pills, inputs, or steppers; active navigation as a filled tint with bold text and `aria-current="page"`; central Scan styled as an action; sheets always set explicit dark ink (`--ink`).
+- **Chosen visual world (replaced the first-pass cream/green design via Impeccable):** cool mist ground (`#f1f5f5`), enamel petrol (`#1b4f72`) and coral (`#c83c2a`) blocks with ice-blue (`#dce9ee` / `#e6f0f5`) fills, self-hosted Sofia Sans, Low badges in solid amber-gold and Out in solid coral; durable tokens and rules live in `DESIGN.md`. Toasts use a light white surface rather than a dark filled block. Preserved UI/accessibility constraints: no thin perimeter ("fingernail") borders on cards, pills, inputs, or steppers; active navigation as a filled tint with bold text and `aria-current="page"`; larger raised center Scan action in bottom nav; sheets always set explicit dark ink (`--ink`).
 
 ## Evidence on Hand
 
 - Built-in sample pantry dataset (`loadDemo` in `src/lib/store.ts`) for exploring the app with realistic items and history.
-- Brand icons and maskable PWA icons in `public/icon.svg` and `public/icons/`, plus `public/manifest.webmanifest`.
+- Brand icons and maskable PWA icons in `public/icon.svg` and `public/icons/`, plus `public/manifest.webmanifest` (theme colors updated to the cool mist ground).
+- Self-hosted Sofia Sans variable WOFF2 files in `public/fonts/sofia-sans/` (precached for offline use).
 - Project docs and verified research: `AGENTS.md`, `README.md`, and `docs/barcode-research.md` (barcode decoder and Open Food Facts lookup research with sources).
 - **Absences (do not fabricate):** no external user research studies, analytics funnels, customer testimonials, press, or production usage benchmarks exist in the repo. Current priorities come from owner-reported household needs.
 

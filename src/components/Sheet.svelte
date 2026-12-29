@@ -72,7 +72,7 @@
     position: fixed;
     inset: 0;
     z-index: 60;
-    background: rgba(18, 30, 24, 0.48);
+    background: rgba(20, 36, 48, 0.48);
     backdrop-filter: blur(3px);
     display: flex;
     align-items: flex-end;
@@ -97,7 +97,7 @@
   .sheet-grabber {
     width: 38px;
     height: 4px;
-    background: #d4d8d2;
+    background: #d3e0e7;
     border-radius: 999px;
     margin: 10px auto 2px;
     flex-shrink: 0;

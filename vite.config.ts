@@ -21,7 +21,18 @@ function offlineAssetManifest(): Plugin {
       }
       writeFileSync(
         resolve(process.cwd(), 'dist/precache-assets.json'),
-        JSON.stringify(['/', '/manifest.webmanifest', '/favicon.ico', '/icon.svg?v=2', '/icons/apple-touch-icon.png', '/icons/icon-192.png', '/icons/icon-512.png', ...files])
+        JSON.stringify([
+          '/',
+          '/manifest.webmanifest',
+          '/favicon.ico',
+          '/icon.svg?v=2',
+          '/icons/apple-touch-icon.png',
+          '/icons/icon-192.png',
+          '/icons/icon-512.png',
+          '/fonts/sofia-sans/sofia-sans-latin.woff2',
+          '/fonts/sofia-sans/sofia-sans-latin-ext.woff2',
+          ...files
+        ])
       );
       const swPath = resolve(process.cwd(), 'dist/sw.js');
       try {

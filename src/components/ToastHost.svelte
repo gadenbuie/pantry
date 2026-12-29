@@ -46,27 +46,27 @@
   .toast {
     pointer-events: auto;
     width: min(100%, 480px);
-    background: #183d2d;
-    color: #fff;
+    background: #ffffff;
+    color: var(--ink);
     border-radius: 16px;
     padding: 12px 10px 12px 16px;
-    box-shadow: 0 12px 32px rgba(18, 42, 31, 0.28);
+    box-shadow: 0 8px 28px rgba(24, 36, 45, 0.16), 0 2px 6px rgba(24, 36, 45, 0.06);
     display: flex;
     align-items: center;
     gap: 12px;
     animation: toast-in 180ms ease-out;
   }
   .toast-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .toast-copy strong { font-size: 0.92rem; font-weight: 650; overflow-wrap: anywhere; }
-  .toast-copy span { font-size: 0.79rem; color: rgba(255,255,255,0.76); }
+  .toast-copy strong { font-size: 0.92rem; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+  .toast-copy span { font-size: 0.79rem; color: var(--muted); }
   .toast-undo {
     border: 0;
-    background: rgba(255,255,255,0.14);
-    color: #fff;
+    background: var(--ice-soft);
+    color: var(--petrol);
     border-radius: 10px;
     padding: 9px 13px;
     font: inherit;
-    font-weight: 700;
+    font-weight: 800;
     font-size: 0.86rem;
     cursor: pointer;
     min-height: 40px;
@@ -74,7 +74,7 @@
   .toast-close {
     border: 0;
     background: transparent;
-    color: rgba(255,255,255,0.72);
+    color: var(--muted);
     padding: 10px 8px;
     cursor: pointer;
   }

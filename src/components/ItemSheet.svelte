@@ -183,13 +183,13 @@
   .count-line { display: flex; align-items: baseline; gap: 7px; }
   .count-line strong { font-size: 2.2rem; letter-spacing: -0.04em; line-height: 1; }
   .count-line span { color: var(--muted); font-size: 0.88rem; }
-  .status-chip { font-size: 0.75rem; font-weight: 700; padding: 4px 9px; border-radius: 999px; background: #e4f1e8; color: #276544; }
-  .status-chip.low { background: #fbf0d6; color: #8b5b11; }
-  .status-chip.out { background: #fbe6e2; color: #a53c2c; }
+  .status-chip { font-size: 0.75rem; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: #e6f0f5; color: #1b4f72; }
+  .status-chip.low { background: #f7c948; color: #4f3000; }
+  .status-chip.out { background: #c83c2a; color: #fff; }
   .stock-summary small { font-size: 0.75rem; color: var(--muted); }
   .quick-adjust-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
-  .quick-adjust-grid button { min-height: 54px; border-radius: 15px; font: inherit; font-weight: 750; font-size: 1rem; border: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; }
-  .use-quick { background: #fbf0e9; color: #9c4d24;  }
+  .quick-adjust-grid button { min-height: 54px; border-radius: 15px; font: inherit; font-weight: 800; font-size: 1rem; border: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; }
+  .use-quick { background: #fbe6e1; color: #a82c1b;  }
   .add-quick { background: var(--green); color: #fff; }
   .quick-adjust-grid button:disabled { opacity: 0.4; cursor: default; }
   .insight-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 18px; background: var(--surface-muted); border-radius: 16px; padding: 13px 10px; text-align: center; }
@@ -205,7 +205,7 @@
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .field { display: flex; flex-direction: column; gap: 5px; }
   .field span { font-size: 0.8rem; font-weight: 650; }
-  .field input { min-height: 44px; border: 0; border-radius: 11px; padding: 8px 11px; font: inherit; background: #eef1eb; appearance: none; -webkit-appearance: none; box-shadow: none; min-width: 0; width: 100%; }
+  .field input { min-height: 44px; border: 0; border-radius: 11px; padding: 8px 11px; font: inherit; font-size: 1rem; color: var(--ink); background: #eef4f8; appearance: none; -webkit-appearance: none; box-shadow: none; min-width: 0; width: 100%; }
   .history-section { margin-top: 20px; }
   h3 { margin: 0 0 10px; font-size: 0.92rem; }
   .muted-copy { font-size: 0.83rem; color: var(--muted); }
@@ -213,12 +213,12 @@
   .history-list li { display: flex; align-items: center; gap: 11px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); }
   .history-list li.muted { opacity: 0.55; }
   .delta-badge { width: 36px; height: 32px; display: grid; place-items: center; border-radius: 9px; font-weight: 750; font-size: 0.84rem; flex-shrink: 0; }
-  .delta-badge.pos { background: #e3f1e8; color: #286846; }
-  .delta-badge.neg { background: #faeee8; color: #a5532d; }
+  .delta-badge.pos { background: #e3f0f7; color: #1b4f72; }
+  .delta-badge.neg { background: #fbe5e0; color: #a82c1b; }
   .history-copy { flex: 1; display: flex; flex-direction: column; }
   .history-copy strong { font-size: 0.86rem; }
   .history-copy span { font-size: 0.75rem; color: var(--muted); }
-  .undo-btn { border: 0; background: #f1f3ef; color: var(--ink-soft); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 0.78rem; font-weight: 650; cursor: pointer; }
+  .undo-btn { border: 0; background: #e6f0f5; color: var(--petrol); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 0.78rem; font-weight: 700; cursor: pointer; }
   .danger-zone { margin-top: 20px; border-top: 1px solid var(--line-soft); padding-top: 14px; }
   .danger-text { color: var(--danger); margin: 0 auto; }
   .delete-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; background: #fff2ef; padding: 12px; border-radius: 12px; font-size: 0.84rem; }
