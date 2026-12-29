@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-29T14:51:38Z",
+  "generatedAt": "2026-12-29T15:18:55Z",
   "title": "Design System: Pantry",
   "extensions": {
     "colorMeta": {
@@ -286,7 +286,7 @@
       {
         "name": "row-control-ambient",
         "value": "0 2px 8px rgba(27, 79, 114, 0.05)",
-        "purpose": "Pantry item cards, restock banner, search box, and inactive filter chips."
+        "purpose": "Pantry item cards, search box, and inactive filter chips."
       },
       {
         "name": "card-ambient",
@@ -299,14 +299,14 @@
         "purpose": "Round 44px white .icon-btn.outlined header action buttons."
       },
       {
-        "name": "scan-raised-lift",
-        "value": "0 8px 20px rgba(27, 79, 114, 0.26), 0 0 0 5px var(--bg)",
-        "purpose": "60x60 petrol Scan square: deep petrol ambient shadow plus solid cool-mist cutout ring."
+        "name": "cart-badge-halo",
+        "value": "0 0 0 2px var(--bg)",
+        "purpose": "Solid cool-mist separation halo around the amber-gold cart count badge on the header cart button."
       },
       {
-        "name": "bottom-nav-lift",
+        "name": "scan-dock-lift",
         "value": "0 -4px 18px rgba(27, 79, 114, 0.07)",
-        "purpose": "Fixed translucent white bottom navigation bar."
+        "purpose": "Fixed translucent white bottom scan action dock."
       },
       {
         "name": "segment-active-lift",
@@ -326,7 +326,7 @@
       {
         "name": "toast-float",
         "value": "0 8px 28px rgba(24, 36, 45, 0.16), 0 2px 6px rgba(24, 36, 45, 0.06)",
-        "purpose": "Light white Undo toasts floating above content and bottom navigation."
+        "purpose": "Light white Undo toasts floating above content and the bottom scan dock."
       },
       {
         "name": "sheet-overhead",
@@ -336,19 +336,14 @@
     ],
     "motion": [
       {
-        "name": "press-scale-tile",
+        "name": "press-scale-dock",
         "value": "transform: scale(0.98) (120ms ease)",
-        "purpose": "Active press feedback on the three Equal Trio action tiles."
+        "purpose": "Active press feedback on the three bottom scan dock buttons."
       },
       {
         "name": "press-scale-button",
         "value": "transform: scale(0.99) (120ms ease)",
         "purpose": "Active press feedback on .primary-btn and .secondary-btn; background and transform transition 120ms ease."
-      },
-      {
-        "name": "nav-tint-transition",
-        "value": "background 140ms ease, color 140ms ease",
-        "purpose": "Mobile bottom tab active tint and text color transition."
       },
       {
         "name": "toast-enter",
@@ -373,6 +368,10 @@
     ],
     "breakpoints": [
       {
+        "name": "scan-dock-compact",
+        "value": "max-width: 359px (tighter dock gaps and 0.85rem labels so Put away never wraps)"
+      },
+      {
         "name": "sheet-centered",
         "value": "700px"
       },
@@ -381,7 +380,7 @@
         "value": "760px"
       },
       {
-        "name": "desktop-sidebar",
+        "name": "desktop-sidebar-and-no-dock",
         "value": "960px"
       }
     ]
@@ -412,14 +411,6 @@
       "css": ".ds-btn-danger { font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 11px 18px; border: 0; border-radius: 14px; background: var(--coral, #c83c2a); color: #ffffff; font-size: 0.93rem; font-weight: 700; transition: background 120ms ease, transform 120ms ease; } .ds-btn-danger:hover { background: #ad3222; } .ds-btn-danger:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-btn-danger:active { transform: scale(0.99); } .ds-btn-danger:disabled { opacity: 0.45; cursor: default; }"
     },
     {
-      "name": "Equal Trio Action Tiles",
-      "kind": "custom",
-      "refersTo": "tile-put-away",
-      "description": "Signature three-door row: equal petrol Put away, coral Use, and ice-blue Check tiles with left-aligned icon above label.",
-      "html": "<div class=\"ds-trio-grid\"><button type=\"button\" class=\"ds-tile ds-tile-add\" aria-label=\"Put away — scan items to add\"><svg width=\"27\" height=\"27\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg><span class=\"ds-tile-label\">Put away</span></button><button type=\"button\" class=\"ds-tile ds-tile-use\" aria-label=\"Use an item — scan as you take it out\"><svg width=\"27\" height=\"27\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg><span class=\"ds-tile-label\">Use</span></button><button type=\"button\" class=\"ds-tile ds-tile-check\" aria-label=\"Check stock — scan at the store without changing counts\"><svg width=\"27\" height=\"27\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 5v14M7 5v14M11 5v10M15 5v14M18 5v10M21 5v14\"/></svg><span class=\"ds-tile-label\">Check</span></button></div>",
-      "css": ".ds-trio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } .ds-tile { font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer; min-height: 100px; padding: 13px 12px; border: 0; border-radius: 18px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; text-align: left; transition: transform 120ms ease; } .ds-tile:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-tile:active { transform: scale(0.98); } .ds-tile-add { background: var(--petrol, #1b4f72); color: #ffffff; } .ds-tile-add:hover { background: #1a4868; } .ds-tile-use { background: var(--coral, #c83c2a); color: #ffffff; } .ds-tile-use:hover { background: #b83828; } .ds-tile-check { background: var(--ice, #dce9ee); color: var(--petrol, #1b4f72); } .ds-tile-check:hover { background: #d2e3ea; } .ds-tile-label { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.015em; line-height: 1.1; }"
-    },
-    {
       "name": "Pantry Item Card with Quiet Stepper",
       "kind": "card",
       "refersTo": "card-item",
@@ -431,8 +422,8 @@
       "name": "Filter Chips",
       "kind": "chip",
       "refersTo": "chip-filter",
-      "description": "Horizontal pill filter row with white inactive chips, solid petrol active chip, and amber-gold warning count.",
-      "html": "<div class=\"ds-chip-row\" role=\"group\" aria-label=\"Filter items\"><button type=\"button\" class=\"ds-chip ds-chip-active\" aria-pressed=\"true\">All <span class=\"ds-chip-count\">24</span></button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Need to buy <span class=\"ds-chip-warn\">5</span></button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Low</button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Out</button></div>",
+      "description": "Counted horizontal pill filter row directly below search: white inactive chips with counts, solid petrol active chip, amber-gold Need to buy count badge, and aria-pressed states.",
+      "html": "<div class=\"ds-chip-row\" role=\"group\" aria-label=\"Filter items\"><button type=\"button\" class=\"ds-chip ds-chip-active\" aria-pressed=\"true\">All <span class=\"ds-chip-count\">24</span></button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Need to buy <span class=\"ds-chip-warn\">5</span></button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Low <span class=\"ds-chip-count\">3</span></button><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\">Out <span class=\"ds-chip-count\">2</span></button></div>",
       "css": ".ds-chip-row { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; } .ds-chip { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--surface, #ffffff); color: var(--ink, #18242d); border-radius: 999px; padding: 9px 14px; min-height: 42px; font-family: inherit; font-size: 0.85rem; font-weight: 700; cursor: pointer; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); touch-action: manipulation; transition: background 120ms ease; } .ds-chip:hover { background: #f5f9fb; } .ds-chip:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-chip:active { transform: scale(0.98); } .ds-chip-active, .ds-chip-active:hover { background: var(--petrol, #1b4f72); color: #ffffff; box-shadow: none; } .ds-chip-count { font-size: 0.78rem; color: var(--muted, #4b5a63); } .ds-chip-active .ds-chip-count { color: rgba(255, 255, 255, 0.88); } .ds-chip-warn { background: #f7c948; color: #4f3000; border-radius: 99px; padding: 1px 7px; font-size: 0.78rem; font-weight: 800; }"
     },
     {
@@ -444,12 +435,20 @@
       "css": ".ds-search-box { display: flex; align-items: center; gap: 9px; background: var(--surface, #ffffff); border: 0; border-radius: 16px; padding: 0 7px 0 14px; min-height: 50px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); color: var(--muted, #4b5a63); transition: box-shadow 120ms ease; } .ds-search-box:focus-within { box-shadow: 0 0 0 3px rgba(27, 79, 114, 0.2); } .ds-search-input { flex: 1; min-width: 0; border: 0; background: transparent; font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 1rem; color: var(--ink, #18242d); height: 48px; outline: none; appearance: none; -webkit-appearance: none; } .ds-search-input::placeholder { color: #4b5a63; opacity: 1; } .ds-clear-btn { border: 0; background: var(--ice-soft, #e6f0f5); color: #2c4859; border-radius: 50%; width: 28px; height: 28px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; } .ds-clear-btn:hover { background: #d8e8f2; } .ds-clear-btn:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-clear-btn:active { transform: scale(0.94); } .ds-search-scan { width: 40px; height: 40px; border: 0; background: var(--ice-soft, #e6f0f5); color: var(--petrol, #1b4f72); border-radius: 11px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; touch-action: manipulation; transition: background 120ms ease; } .ds-search-scan:hover { background: #d8e8f2; } .ds-search-scan:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-search-scan:active { background: #cde1ee; transform: scale(0.96); }"
     },
     {
-      "name": "Mobile Bottom Navigation with Raised Scan",
-      "kind": "nav",
-      "refersTo": "nav-tab-active",
-      "description": "Three-tab bar with active pale-ice filled tab, lifted 60px petrol Scan square with mist cutout ring, and bold petrol active text.",
-      "html": "<nav class=\"ds-bottom-nav\" aria-label=\"Primary navigation\"><button type=\"button\" class=\"ds-tab ds-tab-active\" aria-current=\"page\"><svg width=\"21\" height=\"21\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z\"/><path d=\"M9 21v-7h6v7\"/></svg><span>Pantry</span></button><button type=\"button\" class=\"ds-scan-btn\" aria-label=\"Open barcode scanner\"><span class=\"ds-scan-square\"><svg width=\"29\" height=\"29\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 7V4a1 1 0 0 1 1-1h3M17 3h3a1 1 0 0 1 1 1v3M21 17v3a1 1 0 0 1-1 1h-3M7 21H4a1 1 0 0 1-1-1v-3\"/><path d=\"M7 8v8M10 8v8M14 8v8M17 8v8\"/></svg></span><span class=\"ds-scan-label\">Scan</span></button><button type=\"button\" class=\"ds-tab\"><svg width=\"21\" height=\"21\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 20V10M10 20V4M16 20v-7M22 20H2\"/></svg><span>Usage</span></button></nav>",
-      "css": ".ds-bottom-nav { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: end; background: rgba(255, 255, 255, 0.96); box-shadow: 0 -4px 18px rgba(27, 79, 114, 0.07); padding: 6px 10px 7px; font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; } .ds-bottom-nav button { border: 0; background: transparent; font-family: inherit; cursor: pointer; touch-action: manipulation; } .ds-bottom-nav button:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-tab { margin: 2px 8px; min-height: 54px; border-radius: 16px; color: #4b5a63; font-size: 0.72rem; font-weight: 700; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; transition: background 140ms ease, color 140ms ease; } .ds-tab:hover { background: #f1f6f9; } .ds-tab:active { transform: scale(0.98); } .ds-tab-active, .ds-tab-active:hover { background: var(--ice-soft, #e6f0f5); color: var(--petrol, #1b4f72); font-weight: 800; } .ds-scan-btn { color: var(--petrol, #1b4f72); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; margin-top: -26px; } .ds-scan-square { width: 60px; height: 60px; border-radius: 20px; background: var(--petrol, #1b4f72); color: #ffffff; display: grid; place-items: center; box-shadow: 0 8px 20px rgba(27, 79, 114, 0.26), 0 0 0 5px var(--bg, #f1f5f5); transition: background 120ms ease, transform 120ms ease; } .ds-scan-btn:hover .ds-scan-square { background: #143e5a; } .ds-scan-btn:active .ds-scan-square { transform: scale(0.97); } .ds-scan-label { font-size: 0.74rem; font-weight: 800; }"
+      "name": "Mobile Scan Dock",
+      "kind": "custom",
+      "refersTo": "dock-put-away",
+      "description": "Fixed bottom 3-button action bar replacing mobile tabs and top action tiles: petrol Put away, coral Use, ice Check; equal 54px buttons, no raised center square.",
+      "html": "<div class=\"ds-scan-dock\" role=\"group\" aria-label=\"Scan barcode\"><button type=\"button\" class=\"ds-dock-btn ds-dock-add\" aria-label=\"Put away — scan items to add\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg><span>Put away</span></button><button type=\"button\" class=\"ds-dock-btn ds-dock-use\" aria-label=\"Use an item — scan as you take it out\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg><span>Use</span></button><button type=\"button\" class=\"ds-dock-btn ds-dock-check\" aria-label=\"Check stock — scan without changing counts\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 5v14M7 5v14M11 5v10M15 5v14M18 5v10M21 5v14\"/></svg><span>Check</span></button></div>",
+      "css": ".ds-scan-dock { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; background: rgba(255,255,255,0.96); box-shadow: 0 -4px 18px rgba(27, 79, 114, 0.07); padding: 8px 12px; font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; } .ds-dock-btn { min-height: 54px; border: 0; border-radius: 14px; font-family: inherit; font-size: 0.92rem; font-weight: 800; letter-spacing: -0.01em; display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; cursor: pointer; touch-action: manipulation; transition: transform 120ms ease, background 120ms ease; } .ds-dock-btn:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-dock-btn:active { transform: scale(0.98); } .ds-dock-add { background: var(--petrol, #1b4f72); color: #ffffff; } .ds-dock-add:hover { background: #143e5a; } .ds-dock-use { background: var(--coral, #c83c2a); color: #ffffff; } .ds-dock-use:hover { background: #ad3222; } .ds-dock-check { background: var(--ice, #dce9ee); color: var(--petrol, #1b4f72); } .ds-dock-check:hover { background: #cfe2ea; }"
+    },
+    {
+      "name": "Usage & Activity Settings Entry",
+      "kind": "custom",
+      "refersTo": "button-secondary",
+      "description": "Top row inside SettingsSheet that opens the Usage & activity sub-page, keeping analytics out of top-level navigation.",
+      "html": "<button type=\"button\" class=\"ds-insights-entry\"><span class=\"ds-insights-icon\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 20V10M10 20V4M16 20v-7M22 20H2\"/></svg></span><span class=\"ds-insights-copy\"><strong>Usage &amp; activity</strong><small>Weekly pace, totals, and item history</small></span><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m9 18 6-6-6-6\"/></svg></button>",
+      "css": ".ds-insights-entry { width: 100%; max-width: 480px; display: flex; align-items: center; gap: 12px; border: 0; background: #e6f0f5; color: #18242d; border-radius: 16px; padding: 13px 14px; min-height: 64px; font-family: 'Sofia Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; cursor: pointer; text-align: left; touch-action: manipulation; } .ds-insights-entry:hover { background: #dceaf3; } .ds-insights-entry:focus-visible { outline: 2px solid #1b4f72; outline-offset: 2px; } .ds-insights-icon { width: 38px; height: 38px; border-radius: 11px; background: #ffffff; color: #1b4f72; display: grid; place-items: center; flex-shrink: 0; } .ds-insights-copy { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; } .ds-insights-copy strong { font-size: 0.93rem; font-weight: 700; color: #18242d; } .ds-insights-copy small { font-size: 0.77rem; color: #4b5a63; line-height: 1.35; } .ds-insights-entry > svg:last-child { color: #1b4f72; flex-shrink: 0; }"
     },
     {
       "name": "Light Undo Toast",
@@ -461,20 +460,20 @@
     }
   ],
   "narrative": {
-    "northStar": "The Three-Door Enamel Counter",
-    "overview": "Pantry is a three-door decision surface set on a cool enamel counter. Opaque petrol (`#1b4f72`) and deep coral (`#c83c2a`) blocks sit side by side with an ice-blue (`#dce9ee`) Check block on a cool mist ground (`#f1f5f5`), giving Put away, Use, and Check equal visual rank so a phone user starts the right scan in one thumb tap rather than navigating a stacked-card grocery dashboard.\n\nSurfaces are smooth, solid, and lifted by soft blue-tinted ambient shadows instead of perimeter outlines. Self-hosted Sofia Sans (500–800) keeps labels compact and legible in a bright kitchen; bold tabular numerals and quiet, matched pale-ice steppers let counts change without shifting item names, while solid amber-gold Low and solid coral Out badges carry restock meaning alongside text.\n\nThe system explicitly rejects the pre-redesign warm cream/green palette, thin perimeter (\"fingernail\") borders on cards, pills, inputs, or steppers, left-side accent bars on rounded boxes, eyebrow/kicker labels above headings, unicode or emoji icons (inline SVGs from `Icon.svelte` only), and dark filled toast blocks. High-saturation petrol and coral are reserved for mode entry, primary confirmation, and status meaning — never spread thinly across ordinary controls.",
+    "northStar": "The Open Enamel Shelf",
+    "overview": "Pantry is one dedicated shelf set on a cool enamel counter, not a tabbed dashboard. Cool mist (`#f1f5f5`) and white inventory cards fill the screen so search, low/out filters, and stock counts lead immediately; Put away, Use, and Check sit as three compact enamel actions docked at thumb reach at the bottom of the phone screen (or in the left rail on desktop).\n\nSurfaces are smooth, solid, and lifted by soft blue-tinted ambient shadows instead of perimeter outlines. Self-hosted Sofia Sans (500–800) keeps labels compact and legible in a bright kitchen; bold tabular numerals and quiet, matched pale-ice steppers let counts change without shifting item names, while solid amber-gold Low and solid coral Out badges carry restock meaning alongside text.\n\nThe system explicitly rejects the pre-redesign warm cream/green palette, thin perimeter (\"fingernail\") borders on cards, pills, inputs, or steppers, left-side accent bars on rounded boxes, eyebrow/kicker labels above headings, unicode or emoji icons (inline SVGs from `Icon.svelte` only), and dark filled toast blocks. High-saturation petrol and coral are reserved for mode entry, primary confirmation, and status meaning — never spread thinly across ordinary controls.",
     "keyCharacteristics": [
-      "**Equal-trio hierarchy:** three equal 3-column enamel tiles (petrol Put away, coral Use, ice-blue Check) form the first interactive row below a plain-wordmark sticky header.",
+      "**Pantry-first hierarchy:** search, counted low/out filter chips, and item cards start directly under the plain-wordmark sticky header; Usage & activity is tucked inside Settings as an optional deep dive.",
       "**Borderless lift:** white and ice fills separated from cool mist by soft blue-tinted shadows (`rgba(27, 79, 114, …)`), never 1px perimeter strokes.",
       "**Quiet, symmetric steppers:** matched pale-ice (`#e6f0f5`) `−` and `+` buttons framing fixed-width tabular counts.",
       "**Solid text-bearing status:** amber-gold Low (`#f7c948` / `#4f3000`) and coral Out (`#c83c2a` / `#ffffff`) pills with words, never color alone.",
-      "**Light floating feedback:** white Undo toasts with dark ink and ice-soft Undo buttons, plus filled-tint navigation with `aria-current=\"page\"`.",
+      "**Light floating feedback:** white Undo toasts with dark ink and ice-soft Undo buttons, plus filled-tint desktop rail selection with `aria-current=\"page\"`.",
       "**Tactile and offline-ready:** ≥40–48px touch targets, `touch-action: manipulation`, petrol `:focus-visible` outlines, and precached self-hosted Sofia Sans."
     ],
     "rules": [
       {
-        "name": "The Equal Trio Rule",
-        "body": "Put away, Use, and Check sit as one 3-column row of equal tiles — petrol (`#1b4f72`) Put away, coral (`#c83c2a`) Use, and ice-blue (`#dce9ee`) Check with petrol text — never stacked vertically or given unequal tile sizes on the home screen.",
+        "name": "The Pantry-First Dock Rule",
+        "body": "Put away, Use, and Check sit as three equal compact buttons in the bottom scan dock on mobile (petrol `#1b4f72` Put away, coral `#c83c2a` Use, ice-blue `#dce9ee` Check with petrol text) and as three simple rows in the desktop left rail. Never put them back into 100px+ top-of-page tiles, and never label one of them a generic `Scan` tab that silently defaults to Add. Labels never wrap onto two lines.",
         "section": "colors"
       },
       {
@@ -499,13 +498,13 @@
       }
     ],
     "dos": [
-      "**Do** place Put away (petrol `#1b4f72`), Use (coral `#c83c2a`), and Check (ice `#dce9ee`) as one equal 3-column row of `18px`-radius tiles at `min-height: 100px` (`112px` at `≥760px`).",
+      "**Do** keep Pantry dedicated to reviewing and finding stock: search, counted filter chips (`All`, `Need to buy`, `Low`, `Out`), and item cards start right under the header, while Put away (`#1b4f72`), Use (`#c83c2a`), and Check (`#dce9ee`) sit as equal `54px`-high dock buttons at the bottom on mobile and compact rows in the desktop rail.",
       "**Do** use `border: 0` plus filled surfaces and soft blue-tinted shadows (`0 2px 8px rgba(27, 79, 114, 0.05)` or `0 3px 12px rgba(27, 79, 114, 0.055)`) to lift white cards off the `#f1f5f5` mist ground.",
       "**Do** give card `−` and `+` buttons the exact same `#e6f0f5` pale-ice background and petrol icon color, paired with a `1.22rem` weight-800 `tabular-nums` count in a `min-width: 27px` slot.",
       "**Do** use solid `#f7c948` / `#4f3000` for Low badges and solid `#c83c2a` / `#ffffff` for Out badges everywhere, with `Low`/`Out` text on cards and `statusLabel()` (\"Running low\" / \"Out of stock\" / \"In stock\") in sheets.",
       "**Do** keep toasts on a white `#ffffff` surface with `var(--ink)` text, `var(--ice-soft)` Undo buttons with petrol text, and the floating shadow `0 8px 28px rgba(24, 36, 45, 0.16)`.",
-      "**Do** style active bottom tabs and desktop sidebar links with `#e6f0f5` fill, bold (`800`) `#1b4f72` text, and `aria-current=\"page\"`, and keep the `60×60px` petrol Scan square (`20px` radius, `-26px` lift, `0 0 0 5px var(--bg)` ring) in the center of the mobile bar.",
-      "**Do** keep sticky headers cool-mist translucent (`rgba(241, 245, 245, 0.92)` + `blur(14px)`) with a plain `1.6rem` weight-800 wordmark and three round 44px white `.icon-btn.outlined` action buttons.",
+      "**Do** reach Usage & activity from the top of Settings and provide a clear Back to pantry button on its header; style the desktop `My pantry` link with `#e6f0f5` fill, bold (`800`) `#1b4f72` text, and `aria-current=\"page\"`.",
+      "**Do** keep sticky headers cool-mist translucent (`rgba(241, 245, 245, 0.92)` + `blur(14px)`) with a plain `1.6rem` weight-800 wordmark and three round 44px white `.icon-btn.outlined` action buttons, with the amber count badge on the cart icon when `needCount > 0`.",
       "**Do** set `color: var(--ink)` explicitly on sheets and `.sheet-body`, use ≥16px (`1rem`) `appearance: none` inputs, `touch-action: manipulation` on buttons and steppers, and `2px solid` petrol `:focus-visible` outlines with 2px offset.",
       "**Do** use inline SVG icons from `src/lib/icons.ts` via `Icon.svelte` with `currentColor` and explicit `aria-label` on icon-only buttons, and keep self-hosted Sofia Sans (`500–800`) precached for offline use."
     ],
@@ -516,7 +515,7 @@
       "**Don't** color `+` stepper buttons differently from `−` stepper buttons on pantry cards, and never drop `tabular-nums` from quantity counts.",
       "**Don't** use emoji or unicode symbols as icons in place of `Icon.svelte` inline SVGs — use the shared `plus`, `minus`, `barcode`, `cart`, and `search` SVGs for icon buttons and steppers.",
       "**Don't** reintroduce the old warm cream/green palette (`#f6f4ed` backgrounds or cream cards) or treat `--green` as green — `--green` is a legacy alias for petrol `#1b4f72`.",
-      "**Don't** center the action-tile labels or force icon-left layouts on `.action-card`; the shipped pattern is a left-aligned icon above a left-aligned label (`align-items: flex-start; text-align: left`).",
+      "**Don't** reintroduce large top-of-page Put away/Use/Check tiles, a generic center `Scan` button that hides which mode it opens, or a top-level `Usage` tab next to `Pantry`; never let scan dock labels wrap onto two lines.",
       "**Don't** drop sheet input font sizes below `16px`, add native bevel borders (`appearance: none` required), or disable pinch-to-zoom on the viewport.",
       "**Don't** spread the camera HUD's mint/amber/cyan viewfinder colors or dark frosted-glass controls onto ordinary app pages or sheets."
     ]
@@ -524,6 +523,6 @@
   "designMdFingerprint": {
     "algorithm": "sha256",
     "normalization": "lf-v1",
-    "digest": "ed2a502a295750825728bf01d7ebf0fdaa299d675d21f92f5f849c8e7d3c4305"
+    "digest": "3b6cd06f7f146c59ff009c46fac73049275aaa99f1b173c6a138d20a96aea966"
   }
 }

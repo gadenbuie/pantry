@@ -41,9 +41,6 @@
     }
   }
 
-  function setNeedFilter() {
-    filter = filter === 'need' ? 'all' : 'need';
-  }
 </script>
 
 <div class="page pantry-page">
@@ -52,8 +49,11 @@
       <h1>Pantry</h1>
     </div>
     <div class="header-actions">
-      <button type="button" class="icon-btn outlined" aria-label="Open shopping list" title="Shopping list" on:click={() => (showShoppingList = true)}>
+      <button type="button" class="icon-btn outlined cart-btn" aria-label={needCount > 0 ? `Open shopping list, ${needCount} items need restocking` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
         <Icon name="cart" size={20} />
+        {#if needCount > 0}
+          <span class="cart-badge" aria-hidden="true">{needCount > 99 ? '99+' : needCount}</span>
+        {/if}
       </button>
       <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
         <Icon name="plus" size={21} />
@@ -70,21 +70,6 @@
       <span><strong>Dev data</strong> · Stored separately from your personal pantry</span>
     </div>
   {/if}
-
-  <section class="action-cards" aria-label="Quick scan actions">
-    <button type="button" class="action-card add-card" aria-label="Put away — scan items to add" on:click={() => onStartScan('add')}>
-      <Icon name="plus" size={27} strokeWidth={2.5} />
-      <span class="action-label">Put away</span>
-    </button>
-    <button type="button" class="action-card use-card" aria-label="Use an item — scan as you take it out" on:click={() => onStartScan('use')}>
-      <Icon name="minus" size={27} strokeWidth={2.5} />
-      <span class="action-label">Use</span>
-    </button>
-    <button type="button" class="action-card check-card" aria-label="Check stock — scan at the store without changing counts" on:click={() => onStartScan('check')}>
-      <Icon name="barcode" size={27} strokeWidth={2.2} />
-      <span class="action-label">Check</span>
-    </button>
-  </section>
 
   {#if allCount === 0}
     <section class="empty-pantry card">
@@ -105,18 +90,7 @@
       <button type="button" class="text-btn demo-link" on:click={onLoadDemo}><Icon name="sparkles" size={15} /> Or explore with sample pantry data</button>
     </section>
   {:else}
-    {#if needCount > 0}
-      <section class="restock-banner">
-        <div class="restock-icon"><Icon name="cart" size={20} /></div>
-        <button type="button" class="restock-copy" on:click={setNeedFilter}>
-          <strong>{needCount} {needCount === 1 ? 'item needs' : 'items need'} restocking</strong>
-          <span>{outCount} out · {lowCount} running low</span>
-        </button>
-        <button type="button" class="restock-link" on:click={() => (showShoppingList = true)}>List</button>
-      </section>
-    {/if}
-
-    <section class="inventory-controls">
+    <section class="inventory-controls" aria-label="Search and filter pantry">
       <div class="search-row">
         <div class="search-box">
           <Icon name="search" size={19} />
@@ -131,10 +105,10 @@
       </div>
 
       <div class="filter-scroll" role="group" aria-label="Filter items">
-        <button type="button" class="filter-chip" class:active={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
-        <button type="button" class="filter-chip" class:active={filter === 'need'} on:click={() => (filter = 'need')}>Need to buy {#if needCount}<span class="badge-warn">{needCount}</span>{/if}</button>
-        <button type="button" class="filter-chip" class:active={filter === 'low'} on:click={() => (filter = 'low')}>Low</button>
-        <button type="button" class="filter-chip" class:active={filter === 'out'} on:click={() => (filter = 'out')}>Out</button>
+        <button type="button" class="filter-chip" class:active={filter === 'all'} aria-pressed={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
+        <button type="button" class="filter-chip" class:active={filter === 'need'} aria-pressed={filter === 'need'} on:click={() => (filter = 'need')}>Need to buy {#if needCount}<span class="badge-warn">{needCount}</span>{/if}</button>
+        <button type="button" class="filter-chip" class:active={filter === 'low'} aria-pressed={filter === 'low'} on:click={() => (filter = 'low')}>Low <span>{lowCount}</span></button>
+        <button type="button" class="filter-chip" class:active={filter === 'out'} aria-pressed={filter === 'out'} on:click={() => (filter = 'out')}>Out <span>{outCount}</span></button>
       </div>
 
       <div class="results-bar">
@@ -207,37 +181,14 @@
 {/if}
 
 <style>
-  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: -6px 0 12px; font-size: 0.78rem; }
+  .pantry-page { padding-bottom: 96px; }
+  .pantry-page .sticky-page-header { margin-bottom: 12px; }
+  .cart-btn { position: relative; }
+  .cart-badge { position: absolute; top: -3px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--amber-strong-bg); color: var(--amber-strong-ink); font-size: 0.7rem; font-weight: 800; line-height: 1; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; }
 
-  .action-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
-  .action-card {
-    border: 0;
-    border-radius: 18px;
-    min-height: 100px;
-    padding: 13px 12px;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-between;
-    text-align: left;
-    font: inherit;
-    cursor: pointer;
-    transition: transform 120ms ease;
-  }
-  .action-card:active { transform: scale(0.98); }
-  .add-card { background: var(--petrol); color: #fff; }
-  .use-card { background: var(--coral); color: #fff; }
-  .check-card { background: var(--ice); color: var(--petrol); }
-  .action-label { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.015em; line-height: 1.1; }
+  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: -2px 0 10px; font-size: 0.78rem; }
 
-  .restock-banner { display: flex; align-items: center; gap: 11px; background: #fff; border: 0; border-radius: 16px; padding: 10px 12px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
-  .restock-icon { width: 38px; height: 38px; border-radius: 11px; background: #fbe6e1; color: var(--coral); display: grid; place-items: center; flex-shrink: 0; }
-  .restock-copy { border: 0; background: none; padding: 0; font: inherit; text-align: left; flex: 1; display: flex; flex-direction: column; cursor: pointer; min-height: 40px; justify-content: center; }
-  .restock-copy strong { font-size: 0.89rem; font-weight: 700; color: var(--ink); }
-  .restock-copy span { font-size: 0.77rem; color: var(--muted); margin-top: 1px; }
-  .restock-link { border: 0; background: var(--ice-soft); color: var(--petrol); border-radius: 999px; padding: 9px 15px; min-height: 40px; font: inherit; font-weight: 800; font-size: 0.82rem; cursor: pointer; }
-
-  .inventory-controls { margin-top: 2px; }
+  .inventory-controls { margin-top: 0; }
   .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 16px; padding: 0 7px 0 14px; min-height: 50px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
   .search-box > :global(svg) { color: #4b5a63; flex-shrink: 0; }
   .search-box input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 1rem; color: var(--ink); height: 48px; outline: none; appearance: none; -webkit-appearance: none; }
@@ -288,9 +239,6 @@
   .small { min-height: 40px; padding: 8px 13px; font-size: 0.83rem; }
 
   @media (min-width: 760px) {
-    .action-cards { max-width: none; gap: 14px; margin-bottom: 18px; }
-    .action-card { min-height: 112px; padding: 16px; }
-    .action-label { font-size: 1.15rem; }
     .pantry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   }
 </style>

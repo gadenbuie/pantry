@@ -6,6 +6,7 @@
   import Sheet from './Sheet.svelte';
 
   export let onClose: () => void;
+  export let onOpenInsights: () => void = () => {};
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -54,6 +55,15 @@
 </script>
 
 <Sheet title="Pantry settings" subtitle="Your data lives on this device and works offline" onClose={onClose}>
+  <button type="button" class="insights-entry" on:click={onOpenInsights}>
+    <span class="insights-entry-icon"><Icon name="chart" size={20} /></span>
+    <span class="insights-entry-copy">
+      <strong>Usage & activity</strong>
+      <small>Weekly pace, totals, and item history</small>
+    </span>
+    <Icon name="chevron-right" size={18} />
+  </button>
+
   <div class="storage-card" class:dev={DATA_PROFILE === 'dev'}>
     <div class="storage-card-top">
       <strong>{DATA_PROFILE === 'dev' ? 'Development data' : 'Personal pantry data'}</strong>
@@ -124,6 +134,13 @@
 </Sheet>
 
 <style>
+  .insights-entry { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: #e6f0f5; color: var(--ink); border-radius: 16px; padding: 13px 14px; font: inherit; cursor: pointer; text-align: left; margin-bottom: 16px; min-height: 64px; }
+  .insights-entry:hover { background: #dceaf3; }
+  .insights-entry-icon { width: 38px; height: 38px; border-radius: 11px; background: #fff; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; }
+  .insights-entry-copy { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .insights-entry-copy strong { font-size: 0.93rem; font-weight: 750; color: var(--ink); }
+  .insights-entry-copy small { font-size: 0.77rem; color: var(--muted); line-height: 1.35; }
+  .insights-entry > :last-child { color: var(--petrol); flex-shrink: 0; }
   .storage-card { background: #eef5f9; border: 0; border-radius: 16px; padding: 14px; margin-bottom: 12px; }
   .storage-card.dev { background: #fff7e4; border-color: #f0dfb6; }
   .storage-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

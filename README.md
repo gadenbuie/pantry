@@ -81,8 +81,8 @@ npm run preview   # HTTP preview on localhost:4173 (testing only; separate origi
 - **Put away:** Choose **Put away**, scan repeatedly, confirm quantity (defaults to 1), and keep scanning without restarting the camera.
 - **Use:** Choose **Use an item**, scan, and confirm. Usage clamps at zero and every adjustment can be undone.
 - **Check at the store:** Use the barcode icon inside pantry search, or search by name/brand. Check mode shows how many are at home without changing counts unless you tap Add/Use.
-- **Grocery planning:** The restock banner and filters combine or isolate low-stock and out-of-stock items; **Shopping list** copies or shares a clean text list.
-- **Weekly usage:** Usage view shows items consumed in the last 7 days and a rolling 4-week weekly average, plus item-level pace and full history with undo.
+- **Grocery planning:** Low/out counts sit in the pantry filter chips, the header cart badge shows how many items need restocking, and **Shopping list** copies or shares a clean text list.
+- **Weekly usage:** Open **Settings → Usage & activity** for items consumed in the last 7 days, a rolling 4-week weekly average, and full history with undo. Individual item pace also appears in each item's detail sheet.
 - **Backup:** Settings exports/imports JSON backups. Data is stored in `localStorage` on the device, with no account required. The production build includes a small service worker for offline app-shell loading.
 
 ## Dependencies

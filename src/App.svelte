@@ -11,7 +11,7 @@
   import InsightsView from './views/InsightsView.svelte';
   import ScannerView from './views/ScannerView.svelte';
 
-  let tab: 'pantry' | 'insights' = 'pantry';
+  let view: 'pantry' | 'insights' = 'pantry';
   let scanMode: ScanMode | null = null;
   let selectedItemId: string | null = null;
   let settingsOpen = false;
@@ -46,27 +46,33 @@
 </svelte:head>
 
 <div class="app-shell">
-  <aside class="side-nav" aria-label="Primary navigation">
-    <button type="button" class="side-brand" on:click={() => (tab = 'pantry')}>
+  <aside class="side-nav" aria-label="Pantry and scan actions">
+    <button type="button" class="side-brand" on:click={() => { view = 'pantry'; scanMode = null; }}>
       <img class="logo-badge" src="/icon.svg?v=2" alt="" width="42" height="42" />
       <span><strong>Pantry</strong><small>Scan & track</small></span>
     </button>
 
-    <nav class="side-links">
-      <button type="button" class:active={tab === 'pantry' && !scanMode} aria-current={tab === 'pantry' && !scanMode ? 'page' : undefined} on:click={() => { tab = 'pantry'; scanMode = null; }}>
+    <nav class="side-links" aria-label="Pantry">
+      <button type="button" class:active={view === 'pantry'} aria-current={view === 'pantry' ? 'page' : undefined} on:click={() => { view = 'pantry'; scanMode = null; }}>
         <Icon name="home" size={20} /><span>My pantry</span>
-      </button>
-      <button type="button" class:active={Boolean(scanMode)} on:click={() => startScan('add')}>
-        <Icon name="scan" size={20} /><span>Scan barcodes</span>
-      </button>
-      <button type="button" class:active={tab === 'insights' && !scanMode} aria-current={tab === 'insights' && !scanMode ? 'page' : undefined} on:click={() => { tab = 'insights'; scanMode = null; }}>
-        <Icon name="chart" size={20} /><span>Usage & activity</span>
       </button>
     </nav>
 
+    <div class="side-links side-scan-links" role="group" aria-label="Scan barcode">
+      <button type="button" class:active={scanMode === 'add'} on:click={() => startScan('add')}>
+        <Icon name="plus" size={20} /><span>Put away</span>
+      </button>
+      <button type="button" class:active={scanMode === 'use'} on:click={() => startScan('use')}>
+        <Icon name="minus" size={20} /><span>Use an item</span>
+      </button>
+      <button type="button" class:active={scanMode === 'check'} on:click={() => startScan('check')}>
+        <Icon name="barcode" size={20} /><span>Check stock</span>
+      </button>
+    </div>
+
     <div class="side-bottom">
       <button type="button" class="side-settings" on:click={() => (settingsOpen = true)}>
-        <Icon name="settings" size={19} /><span>Backup & settings</span>
+        <Icon name="settings" size={19} /><span>Settings & backup</span>
       </button>
       <div class="local-card">
         <span class="status-dot-green"></span>
@@ -76,7 +82,7 @@
   </aside>
 
   <main class="main-area">
-    {#if tab === 'pantry'}
+    {#if view === 'pantry'}
       <PantryView
         onStartScan={startScan}
         onManualAdd={openManual}
@@ -85,24 +91,29 @@
         onLoadDemo={loadDemo}
       />
     {:else}
-      <InsightsView onStartScan={() => startScan('use')} />
+      <InsightsView
+        onStartScan={() => startScan('use')}
+        onBack={() => { view = 'pantry'; window.scrollTo({ top: 0 }); }}
+      />
     {/if}
   </main>
 
-  <nav class="bottom-nav" aria-label="Primary navigation">
-    <button type="button" class="tab-btn" class:active={tab === 'pantry'} aria-current={tab === 'pantry' ? 'page' : undefined} on:click={() => (tab = 'pantry')}>
-      <Icon name="home" size={21} />
-      <span>Pantry</span>
-    </button>
-    <button type="button" class="scan-nav-btn" on:click={() => startScan('add')} aria-label="Open barcode scanner">
-      <span class="scan-circle"><Icon name="scan" size={29} strokeWidth={2.2} /></span>
-      <span>Scan</span>
-    </button>
-    <button type="button" class="tab-btn" class:active={tab === 'insights'} aria-current={tab === 'insights' ? 'page' : undefined} on:click={() => (tab = 'insights')}>
-      <Icon name="chart" size={21} />
-      <span>Usage</span>
-    </button>
-  </nav>
+  {#if view === 'pantry'}
+    <div class="scan-dock" role="group" aria-label="Scan barcode">
+      <button type="button" class="dock-btn dock-add" aria-label="Put away — scan items to add" on:click={() => startScan('add')}>
+        <Icon name="plus" size={20} strokeWidth={2.5} />
+        <span>Put away</span>
+      </button>
+      <button type="button" class="dock-btn dock-use" aria-label="Use an item — scan as you take it out" on:click={() => startScan('use')}>
+        <Icon name="minus" size={20} strokeWidth={2.5} />
+        <span>Use</span>
+      </button>
+      <button type="button" class="dock-btn dock-check" aria-label="Check stock — scan without changing counts" on:click={() => startScan('check')}>
+        <Icon name="barcode" size={20} strokeWidth={2.2} />
+        <span>Check</span>
+      </button>
+    </div>
+  {/if}
 </div>
 
 {#if selectedItemId}
@@ -124,7 +135,14 @@
 {/if}
 
 {#if settingsOpen}
-  <SettingsSheet onClose={() => (settingsOpen = false)} />
+  <SettingsSheet
+    onClose={() => (settingsOpen = false)}
+    onOpenInsights={() => {
+      settingsOpen = false;
+      view = 'insights';
+      window.scrollTo({ top: 0 });
+    }}
+  />
 {/if}
 
 {#if scanMode}
@@ -135,53 +153,52 @@
 
 <style>
   .main-area { min-height: 100dvh; }
-  .bottom-nav {
+  .scan-dock {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 40;
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    align-items: end;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
     background: rgba(255, 255, 255, 0.96);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     box-shadow: 0 -4px 18px rgba(27, 79, 114, 0.07);
-    padding: 6px 10px calc(7px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
   }
-  .bottom-nav button {
-    border: 0;
-    background: transparent;
-    color: #4b5a63;
-    font: inherit;
-    font-size: 0.72rem;
-    font-weight: 700;
+  .dock-btn {
     min-height: 54px;
+    border: 0;
+    border-radius: 14px;
+    font: inherit;
+    font-size: 0.92rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 6px;
     cursor: pointer;
+    white-space: nowrap;
+    transition: transform 120ms ease, background 120ms ease;
   }
-  .bottom-nav .tab-btn { position: relative; margin: 2px 8px; min-height: 54px; border-radius: 16px; color: #4b5a63; transition: background 140ms ease, color 140ms ease; }
-  .bottom-nav .tab-btn.active { background: #e6f0f5; color: #1b4f72; font-weight: 800; }
-  .bottom-nav .scan-nav-btn { position: relative; color: #1b4f72; gap: 4px; margin-top: -26px; font-size: 0.74rem; font-weight: 800; }
-  .scan-circle {
-    width: 60px;
-    height: 60px;
-    border-radius: 20px;
-    background: var(--petrol);
-    color: #fff;
-    display: grid;
-    place-items: center;
-    box-shadow: 0 8px 20px rgba(27, 79, 114, 0.26), 0 0 0 5px var(--bg);
+  @media (max-width: 359px) {
+    .scan-dock { gap: 6px; padding-left: 8px; padding-right: 8px; }
+    .dock-btn { font-size: 0.85rem; gap: 4px; padding: 0 4px; }
   }
+  .dock-btn:active { transform: scale(0.98); }
+  .dock-add { background: var(--petrol); color: #fff; }
+  .dock-add:hover { background: var(--petrol-dark); }
+  .dock-use { background: var(--coral); color: #fff; }
+  .dock-use:hover { background: #ad3222; }
+  .dock-check { background: var(--ice); color: var(--petrol); }
+  .dock-check:hover { background: #d9e9f2; }
   .side-nav { display: none; }
 
   @media (min-width: 960px) {
-    .bottom-nav { display: none; }
+    .scan-dock { display: none; }
     .main-area { margin-left: 248px; min-width: 0; }
     .side-nav {
       position: fixed;
@@ -202,6 +219,7 @@
     .side-brand strong { font-size: 1.2rem; letter-spacing: -0.03em; }
     .side-brand small { color: var(--muted); font-size: 0.76rem; }
     .side-links { display: flex; flex-direction: column; gap: 6px; }
+    .side-scan-links { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
     .side-links button, .side-settings { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; border-radius: 13px; border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; font-size: 0.92rem; padding: 0 14px; cursor: pointer; text-align: left; }
     .side-links button:hover, .side-settings:hover { background: #eef5f9; }
     .side-links button.active { background: #e6f0f5; color: #1b4f72; font-weight: 800; box-shadow: none; }

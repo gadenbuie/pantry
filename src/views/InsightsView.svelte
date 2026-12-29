@@ -5,6 +5,7 @@
   import Icon from '../components/Icon.svelte';
 
   export let onStartScan: () => void;
+  export let onBack: () => void;
 
   let query = '';
   let showUnused = false;
@@ -63,6 +64,9 @@
 <div class="page insights-page">
   <header class="sticky-page-header">
     <div class="header-title">
+      <button type="button" class="icon-btn outlined" aria-label="Back to pantry" title="Back to pantry" on:click={onBack}>
+        <Icon name="chevron-left" size={22} />
+      </button>
       <h1>Usage & activity</h1>
     </div>
   </header>
@@ -156,6 +160,8 @@
 </div>
 
 <style>
+  .insights-page { padding-bottom: 40px; }
+  .insights-page .sticky-page-header h1 { font-size: 1.4rem; }
   .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; margin-bottom: 16px; }
   .stat-card { background: #e3eff6; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; }
   .stat-card:nth-child(2) { background: #fbe6e1; }
