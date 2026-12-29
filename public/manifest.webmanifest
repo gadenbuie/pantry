@@ -1,0 +1,13 @@
+{
+  "name": "Pantry — Scan & Track",
+  "short_name": "Pantry",
+  "description": "Scan groceries in, track what you use, and know what to buy.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ed",
+  "theme_color": "#f6f4ed",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
