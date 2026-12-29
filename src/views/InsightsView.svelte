@@ -61,11 +61,9 @@
 </script>
 
 <div class="page insights-page">
-  <header class="page-header">
-    <div>
-      <div class="eyebrow">HABITS & HISTORY</div>
-      <h1>What you use</h1>
-      <p>See how fast groceries disappear so you buy the right amount.</p>
+  <header class="sticky-page-header">
+    <div class="header-title">
+      <h1>Usage & activity</h1>
     </div>
   </header>
 
@@ -158,10 +156,6 @@
 </div>
 
 <style>
-  .page-header { margin-bottom: 20px; }
-  .eyebrow { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.13em; color: var(--green); margin-bottom: 6px; }
-  h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.1rem); letter-spacing: -0.04em; }
-  .page-header p { margin: 6px 0 0; font-size: 0.88rem; color: var(--muted); }
   .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; margin-bottom: 16px; }
   .stat-card { background: #e6f0e9; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; }
   .stat-card:nth-child(2) { background: #f8eadf; }

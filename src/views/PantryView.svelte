@@ -47,11 +47,10 @@
 </script>
 
 <div class="page pantry-page">
-  <header class="pantry-header">
-    <div>
-      <div class="brand-mark"><img src="/icon.svg?v=2" alt="" width="20" height="20" /> PANTRY</div>
-      <h1>What's in your kitchen</h1>
-      <p>{allCount === 0 ? 'Scan, track, and shop with confidence.' : `${allCount} ${allCount === 1 ? 'item' : 'items'} tracked · ${$pantry.items.reduce((sum, item) => sum + item.quantity, 0)} total in stock`}</p>
+  <header class="sticky-page-header">
+    <div class="header-title">
+      <img class="header-logo" src="/icon.svg?v=2" alt="" width="32" height="32" />
+      <h1>Pantry</h1>
     </div>
     <div class="header-actions">
       <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
@@ -132,7 +131,6 @@
           </button>
         </div>
       </div>
-      <p class="search-hint">Tip: tap the barcode icon to check stock with your camera at the store.</p>
 
       <div class="filter-scroll" role="group" aria-label="Filter items">
         <button type="button" class="filter-chip" class:active={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
@@ -209,13 +207,7 @@
 {/if}
 
 <style>
-  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff4d8; color: #6b4b0e; border: 0; border-radius: 12px; padding: 9px 12px; margin: -8px 0 14px; font-size: 0.78rem; }
-  .pantry-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 22px; }
-  .brand-mark { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.14em; color: var(--green); margin-bottom: 7px; }
-  .brand-mark img { width: 20px; height: 20px; border-radius: 5px; display: block; }
-  h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.1rem); letter-spacing: -0.04em; line-height: 1.12; }
-  .pantry-header p { margin: 6px 0 0; color: var(--muted); font-size: 0.88rem; }
-  .header-actions { display: flex; gap: 8px; padding-top: 14px; }
+  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff4d8; color: #6b4b0e; border: 0; border-radius: 12px; padding: 9px 12px; margin: -4px 0 14px; font-size: 0.78rem; }
 
   .action-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; margin-bottom: 16px; }
   .action-card {
@@ -258,7 +250,6 @@
   .search-box:focus-within { border-color: #7aa88e; box-shadow: 0 0 0 3px rgba(31, 90, 67, 0.1); }
   .clear-search { border: 0; background: #eef0ec; color: #667269; border-radius: 50%; width: 28px; height: 28px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
   .search-scan { width: 42px; height: 42px; border: 0; background: #edf4ef; color: var(--green); border-radius: 11px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
-  .search-hint { margin: 6px 3px 0; font-size: 0.73rem; color: var(--muted); }
 
   .filter-scroll { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; padding: 12px 0 6px; }
   .filter-scroll::-webkit-scrollbar { display: none; }
