@@ -5,7 +5,7 @@
 Phone-first household pantry tracker built with Svelte 5, TypeScript, and Vite. Keep architecture simple and runtime dependencies minimal. The primary goal is low-friction scanning for someone in the middle of putting groceries away or using an item.
 
 Core workflows:
-- **Put away (Add):** choose Add first, scan repeatedly into a persistent Put away queue; repeated barcodes increment `count` instead of creating duplicate rows (require the code to leave the frame briefly before re-adding the same code). Users step through queued items to confirm names/details/counts, review a summary, and add the whole batch atomically in one go. Queue items, edits, and review index persist in `localStorage` until finalized or removed; closing the scanner or a crash never clears them. Camera stays mounted behind review.
+- **Put away (Add):** choose Add first, scan repeatedly into a persistent Put away queue; repeated barcodes increment `count` instead of creating duplicate rows (require the code to leave the frame briefly before re-adding the same code). Opening queue review **stops and releases the camera** (scanning is done). Users step through queued items to confirm names/details/counts, review a summary, and add the whole batch atomically in one go — **Add all exits the scanner to Pantry**; **Back to scanner** / sheet close / Escape returns to the scanner and restarts the camera stream. Queue items, edits, and review index persist in `localStorage` until finalized or removed; closing the scanner or a crash never clears them. Scanner offers an **Undo** button and **shake to undo** (`devicemotion` two-peak shake detector with cooldown; on iOS show a Shake button to call `DeviceMotionEvent.requestPermission()` from a user gesture) that decrement the last scanned queue item by 1 (or remove it at count 1) — never touches already-committed pantry stock.
 - **Use:** choose Use first, scan, confirm count, clamp at 0, and offer Undo. Scanning an untracked item in Use mode saves it and records that first use.
 - **Check at the store:** launched via the barcode icon in pantry search (`Check` mode); show home stock without mutating it unless Add/Use is tapped.
 - **Planning & insights:** low/out filters, shareable shopping list, 7-day usage totals, 4-week weekly pace, item history, and JSON backup/restore.
@@ -15,7 +15,7 @@ User priorities: minimize decisions without removing control; touch targets shou
 ## Architecture & structure
 
 - `src/App.svelte` — shell, desktop sidebar / mobile bottom nav, modal orchestration, opens `ScannerView`.
-- `src/views/` — `PantryView` (shows pending scan-queue card when non-empty), `ScannerView` (owns camera + decoder; Add mode queues directly, Use/Check use candidate sheet), `InsightsView`.
+- `src/views/` — `PantryView` (shows pending scan-queue card when non-empty), `ScannerView` (owns camera + decoder; Add mode queues directly, releases camera during review and resumes on Back to scanner, Add all exits to Pantry; Use/Check use candidate sheet), `InsightsView`.
 - `src/components/` — sheets, item detail/edit, confirmation adjustment (`AdjustSheet`), batch step-through (`QueueReviewSheet`), shopping list, settings, toasts, icons/images.
 - `src/lib/pantry.ts` — pure logic: normalization, GS1 checksum, stock status, filters/sorting, usage averages, shopping text.
 - `src/lib/store.ts` — Svelte store, localStorage persistence, CRUD, clamped adjustments, exact undo via reversal movements, idempotent `applyScanQueue` batch commit (tagged with movement `batchId`; on startup the queue loader checks `rawPantryHasBatch` against saved pantry JSON and drops an already-committed stale queue so a crash between pantry save and queue clear cannot double-apply).
@@ -29,6 +29,8 @@ User priorities: minimize decisions without removing control; touch targets shou
 Do not casually swap in `html5-qrcode`, UPCitemdb trial, or native-only scanning. See `docs/barcode-research.md` for sources.
 - iOS Safari lacks usable native `BarcodeDetector`; lazy ZXing 1D runs on iOS/other browsers. Lazy chunks are precached for offline scanning.
 - Restrict to UPC-A/EAN-13/EAN-8, validate GS1 check digits, require 2 matching live reads, dedupe after resume. Own `MediaStream` and canvas loop; keep camera mounted behind confirmation sheet.
+- Scan feedback: found items (in pantry or matched by OFF lookup) play a bright ascending chime (G5→C6) and a single short vibration; unmatched barcodes play a lower descending double tone (A4→Eb4) and a double vibration. Haptics fire even when sound is muted and are best-effort (`navigator.vibrate` is unavailable on iOS Safari). The sound toggle mutes tones only. Late/out-of-order lookup results must not play feedback after a newer scan.
+- `ItemImage` keeps a filled `box` icon placeholder visible underneath product photos until `on:load` fades the photo in (never a blank white image box), with a corner spinner badge while the image downloads or `loading` (product lookup) is active.
 - Manual barcode, photo-file decoding, and barcode-free manual items must remain available as fallbacks.
 - Do not use UPCitemdb trial from browser code (CORS blocked). Keep Open Food Facts attribution in Settings.
 

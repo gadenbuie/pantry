@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 import {
   addScanToQueue,
   createEmptyScanQueue,
+  decrementScanInQueue,
   productIntoQueue,
   rawPantryHasBatch,
   sanitizeScanQueue,
@@ -133,6 +134,19 @@ test('queue sanitizer rejects malformed payloads and recovers interrupted state 
   assert.equal(clean.items[1].lookupState, 'idle', 'interrupted lookup resets to idle so it can retry');
   assert.equal(clean.reviewIndex, 1, 'review index clamps to last item');
   assert.equal(clean.batchId, 'saved-batch');
+});
+
+test('decrementScanInQueue decrements repeat scans and removes an item at one', () => {
+  let queue = addScanToQueue(createEmptyScanQueue(), { barcode: '012345678905' });
+  queue = addScanToQueue(queue, { barcode: '012345678905' });
+  const key = queue.items[0].key;
+  queue = decrementScanInQueue(queue, key);
+  assert.equal(queue.items.length, 1);
+  assert.equal(queue.items[0].count, 1);
+  queue = decrementScanInQueue(queue, key);
+  assert.equal(queue.items.length, 0);
+  assert.equal(queue.reviewIndex, 0);
+  assert.equal(decrementScanInQueue(queue, 'missing'), queue, 'unknown key is a no-op');
 });
 
 test('queue store keeps review index valid when removing items and persists fresh batch ids on clear', () => {

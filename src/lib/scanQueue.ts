@@ -153,6 +153,25 @@ export function addScanToQueue(queue: ScanQueueData, input: QueueScanInput, now 
   return { ...queue, items, updatedAt: now };
 }
 
+export function decrementScanInQueue(queue: ScanQueueData, key: string, now = Date.now()): ScanQueueData {
+  const target = queue.items.find((item) => item.key === key);
+  if (!target) return queue;
+  if (target.count > 1) {
+    return {
+      ...queue,
+      updatedAt: now,
+      items: queue.items.map((item) => (item.key === key ? { ...item, count: item.count - 1, updatedAt: now } : item))
+    };
+  }
+  const removedIndex = queue.items.findIndex((item) => item.key === key);
+  const items = queue.items.filter((item) => item.key !== key);
+  const reviewIndex =
+    removedIndex < queue.reviewIndex
+      ? queue.reviewIndex - 1
+      : Math.min(queue.reviewIndex, Math.max(0, items.length - 1));
+  return { ...queue, items, reviewIndex, updatedAt: now };
+}
+
 export function productIntoQueue(
   queue: ScanQueueData,
   rawBarcode: string,
@@ -315,6 +334,14 @@ function createScanQueueStore() {
           };
         })
       }));
+    },
+
+    decrementItem(key: string): number | null {
+      const target = get(store).items.find((item) => item.key === key);
+      if (!target) return null;
+      const remaining = Math.max(0, target.count - 1);
+      store.update((current) => decrementScanInQueue(current, key));
+      return remaining;
     },
 
     removeItem(key: string) {

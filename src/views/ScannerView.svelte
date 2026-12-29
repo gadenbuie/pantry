@@ -56,19 +56,38 @@
   let pairCode = '';
   let pairFirstAt = 0;
   let audioContext: AudioContext | null = null;
+  let scanFeedbackToken = 0;
+  let undoStack: string[] = [];
+  let undoNotice = '';
+  let undoNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let motionNeedsPermission = false;
+  let lastMotionSample: { x: number; y: number; z: number; at: number } | null = null;
+  let shakeFirstPeakAt = 0;
+  let shakeLastPeakAt = 0;
+  let shakePeakCount = 0;
+  let lastShakeUndoAt = 0;
 
   $: queueItems = $scanQueue.items;
   $: totalQueuedUnits = queueItems.reduce((sum, item) => sum + item.count, 0);
   $: lastQueuedItem = queueItems.find((item) => item.key === lastQueuedKey);
+  $: lastQueuedPending = Boolean(lastQueuedItem && lastQueuedItem.lookupState !== 'done');
+  $: lastQueuedMiss = Boolean(
+    lastQueuedItem && lastQueuedItem.barcode && lastQueuedItem.lookupState === 'done' && !lastQueuedItem.name.trim()
+  );
   $: isPaused = Boolean(candidate || manualCodeOpen || manualItemOpen || photoBusy || reviewOpen);
 
   onMount(() => {
     if (soundOn) ensureAudio();
     scanQueue.refreshPendingLookups();
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('devicemotion', handleDeviceMotion);
+    const motionCtor = window.DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
+    motionNeedsPermission = Boolean(motionCtor?.requestPermission);
     void startCamera();
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('devicemotion', handleDeviceMotion);
+      if (undoNoticeTimer) clearTimeout(undoNoticeTimer);
     };
   });
 
@@ -90,22 +109,70 @@
     }
   }
 
-  function beep() {
-    if (!soundOn || !audioContext || audioContext.state !== 'running') return;
+  function scheduleTone(
+    ctx: AudioContext,
+    frequency: number,
+    type: OscillatorType,
+    offsetSec: number,
+    durationSec: number,
+    volume: number
+  ) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const start = ctx.currentTime + offsetSec;
+    const end = start + durationSec;
+    osc.type = type;
+    osc.frequency.setValueAtTime(frequency, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(start);
+    osc.stop(end + 0.02);
+  }
+
+  function playScanFeedback(kind: 'found' | 'not-found') {
     try {
-      const osc = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.045, audioContext.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.075);
-      osc.connect(gain);
-      gain.connect(audioContext.destination);
-      osc.start();
-      osc.stop(audioContext.currentTime + 0.08);
+      // Haptics fire even when scan sounds are muted; single pulse = found, double = no match.
+      navigator.vibrate?.(kind === 'found' ? 22 : [35, 45, 35]);
     } catch {
-      // Ignore audio device failures.
+      // Vibration is unsupported on some devices/browsers (including iOS Safari).
     }
+    if (!soundOn) return;
+    ensureAudio();
+    const ctx = audioContext;
+    if (!ctx) return;
+    const playNotes = () => {
+      if (ctx.state !== 'running' || destroyed) return;
+      if (kind === 'found') {
+        // Bright ascending chime: G5 -> C6.
+        scheduleTone(ctx, 783.99, 'sine', 0, 0.12, 0.16);
+        scheduleTone(ctx, 1046.5, 'sine', 0.085, 0.22, 0.15);
+      } else {
+        // Lower, double "no match" tone: A4 -> Eb4.
+        scheduleTone(ctx, 440, 'triangle', 0, 0.12, 0.15);
+        scheduleTone(ctx, 311.13, 'triangle', 0.11, 0.22, 0.15);
+      }
+    };
+    if (ctx.state === 'suspended') ctx.resume().then(playNotes).catch(() => undefined);
+    else playNotes();
+  }
+
+  function playUndoFeedback() {
+    try {
+      navigator.vibrate?.(16);
+    } catch {
+      // Optional.
+    }
+    if (!soundOn) return;
+    ensureAudio();
+    const ctx = audioContext;
+    if (ctx && ctx.state === 'running' && !destroyed) scheduleTone(ctx, 587.33, 'sine', 0, 0.1, 0.11);
   }
 
   function switchMode(next: ScanMode) {
@@ -168,8 +235,10 @@
       clearLoop();
       releaseStream();
       cameraState = 'starting';
-    } else {
+    } else if (!reviewOpen) {
       void startCamera();
+    } else {
+      cameraState = 'starting';
     }
   }
 
@@ -297,8 +366,11 @@
     manualCodeOpen = false;
     manualItemOpen = false;
     manualError = '';
-    navigator.vibrate?.(35);
-    beep();
+    const feedbackToken = ++scanFeedbackToken;
+    const playFeedbackOnce = (kind: 'found' | 'not-found') => {
+      // Skip stale lookup completions after a newer barcode has already been scanned.
+      if (!destroyed && feedbackToken === scanFeedbackToken) playScanFeedback(kind);
+    };
 
     const existing = pantry.findByBarcode(code);
     if (mode === 'add') {
@@ -312,7 +384,11 @@
         lookupState: existing ? 'done' : 'idle'
       });
       lastQueuedKey = result.key;
+      undoStack = [...undoStack.slice(-199), result.key];
+      undoNotice = '';
       repeatGuard = { code, misses: 0 };
+      if (existing) playScanFeedback('found');
+      else lookupProduct(code).then((product) => playFeedbackOnce(product ? 'found' : 'not-found'));
       return;
     }
     candidateKey += 1;
@@ -325,8 +401,10 @@
       token
     };
 
-    if (!existing) {
+    if (existing) playScanFeedback('found');
+    else {
       lookupProduct(code).then((product) => {
+        playFeedbackOnce(product ? 'found' : 'not-found');
         if (candidate && candidate.token === token) {
           candidate = { ...candidate, product, lookupState: 'done' };
         }
@@ -411,6 +489,10 @@
     reviewInitialIndex = index;
     reviewOpen = true;
     pairCode = '';
+    repeatGuard = null;
+    // Scanning is done once review opens: release the camera completely.
+    stopCamera();
+    cameraState = 'starting';
   }
 
   function closeQueueReview() {
@@ -419,6 +501,107 @@
     pairCode = '';
     repeatGuard = null;
     cooldownUntil = Date.now() + 900;
+    // Backing out of review returns to the live scanner page.
+    if (!destroyed && !document.hidden) void startCamera();
+    else cameraState = 'starting';
+  }
+
+  function finishReviewToPantry() {
+    reviewOpen = false;
+    reviewInitialIndex = null;
+    onExit();
+  }
+
+  function showUndoNotice(text: string) {
+    undoNotice = text;
+    if (undoNoticeTimer) clearTimeout(undoNoticeTimer);
+    undoNoticeTimer = setTimeout(() => {
+      undoNotice = '';
+      undoNoticeTimer = null;
+    }, 1800);
+  }
+
+  function undoLastScan() {
+    let targetKey = '';
+    while (undoStack.length) {
+      const candidateKey = undoStack[undoStack.length - 1];
+      undoStack = undoStack.slice(0, -1);
+      if (queueItems.some((item) => item.key === candidateKey)) {
+        targetKey = candidateKey;
+        break;
+      }
+    }
+    if (!targetKey) {
+      // After a reload the session stack is empty; fall back to the last queued item.
+      targetKey = (lastQueuedItem ?? queueItems[queueItems.length - 1])?.key ?? '';
+    }
+    const target = queueItems.find((item) => item.key === targetKey);
+    if (!target) return;
+
+    const label = target.name || target.barcode || 'Item';
+    const remaining = scanQueue.decrementItem(target.key);
+    if (undoNoticeTimer) clearTimeout(undoNoticeTimer);
+    if (remaining !== null && remaining > 0) {
+      lastQueuedKey = target.key;
+      showUndoNotice(`Undid 1 · ${label} (${remaining} left)`);
+    } else {
+      lastQueuedKey = '';
+      showUndoNotice(`Removed from queue · ${label}`);
+    }
+    playUndoFeedback();
+  }
+
+  async function enableShakeToUndo() {
+    const motionCtor = window.DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
+    if (!motionCtor?.requestPermission) {
+      motionNeedsPermission = false;
+      return;
+    }
+    try {
+      const result = await motionCtor.requestPermission();
+      if (result === 'granted') {
+        motionNeedsPermission = false;
+        toasts.push({ text: 'Shake to undo is on', detail: 'Shake your phone to undo the last scan.' }, 2600);
+      } else {
+        toasts.push({ text: 'Motion access is off', detail: 'Use the Undo button to undo a scan.' }, 3000);
+      }
+    } catch {
+      toasts.push({ text: "Couldn't turn on motion", detail: 'Use the Undo button instead.' }, 3000);
+    }
+  }
+
+  function handleDeviceMotion(event: DeviceMotionEvent) {
+    if (destroyed || reviewOpen || mode !== 'add' || document.hidden || queueItems.length === 0) {
+      lastMotionSample = null;
+      return;
+    }
+    const linear = event.acceleration;
+    const useLinear = Boolean(linear && (linear.x !== null || linear.y !== null || linear.z !== null));
+    const a = useLinear ? linear : event.accelerationIncludingGravity;
+    if (!a || a.x === null || a.y === null || a.z === null) return;
+
+    const now = Date.now();
+    const prev = lastMotionSample;
+    lastMotionSample = { x: a.x, y: a.y, z: a.z, at: now };
+    if (!prev || now - prev.at > 500) return;
+    const delta = Math.hypot(a.x - prev.x, a.y - prev.y, a.z - prev.z);
+    const threshold = useLinear ? 18 : 24;
+    if (delta < threshold || now - shakeLastPeakAt < 110) return;
+
+    if (now - shakeFirstPeakAt > 800) {
+      shakeFirstPeakAt = now;
+      shakePeakCount = 1;
+    } else {
+      shakePeakCount += 1;
+    }
+    shakeLastPeakAt = now;
+
+    if (shakePeakCount >= 2) {
+      shakePeakCount = 0;
+      if (now - lastShakeUndoAt < 1800) return;
+      lastShakeUndoAt = now;
+      undoLastScan();
+    }
   }
 
   function openManualItem() {
@@ -490,7 +673,7 @@
           <button type="button" class="active" on:click={() => switchMode('check')}>Check</button>
         {/if}
       </div>
-      <button type="button" class="glass-sound" aria-label={soundOn ? 'Turn scan sound off' : 'Turn scan sound on'} on:click={() => { ensureAudio(); soundOn = !soundOn; }}>
+      <button type="button" class="glass-sound" title={soundOn ? 'Sounds on: high chime = found, low tone = no match' : 'Scan sounds off'} aria-label={soundOn ? 'Turn scan sound off (chime = found, low tone = no match)' : 'Turn scan sound on'} on:click={() => { ensureAudio(); soundOn = !soundOn; }}>
         <Icon name={soundOn ? 'volume' : 'volume-off'} size={19} />
       </button>
     </header>
@@ -498,11 +681,38 @@
     <div class="scanner-bottom">
       {#if queueItems.length > 0}
         <div class="queue-dock-wrap">
-          {#if lastQueuedItem && mode === 'add'}
-            <div class="last-scan-pill" aria-live="polite">
-              <Icon name="check-circle" size={16} />
-              <span>{lastQueuedItem.name || `Barcode ${lastQueuedItem.barcode ?? ''}`}</span>
-              <strong>×{lastQueuedItem.count}</strong>
+          {#if mode === 'add'}
+            <div class="last-scan-row">
+              {#if lastQueuedItem && !undoNotice}
+                <div class="last-scan-pill" class:no-match={lastQueuedMiss} aria-live="polite">
+                  {#if lastQueuedPending}
+                    <span class="pill-spinner" aria-hidden="true"></span>
+                    <span>Checking {lastQueuedItem.barcode ?? 'barcode'}…</span>
+                  {:else if lastQueuedMiss}
+                    <Icon name="alert" size={16} />
+                    <span>No online match for {lastQueuedItem.barcode} · review to name</span>
+                  {:else}
+                    <Icon name="check-circle" size={16} />
+                    <span>{lastQueuedItem.name || `Barcode ${lastQueuedItem.barcode ?? ''}`}</span>
+                  {/if}
+                  <strong>×{lastQueuedItem.count}</strong>
+                </div>
+              {:else}
+                <div class="last-scan-pill" aria-live="polite">
+                  <Icon name="undo" size={16} />
+                  <span>{undoNotice || 'Shake or tap Undo for the last scan'}</span>
+                </div>
+              {/if}
+              <div class="scan-undo-actions">
+                {#if motionNeedsPermission}
+                  <button type="button" class="shake-enable-btn" on:click={enableShakeToUndo} title="Enable shake to undo">
+                    <Icon name="shake" size={16} /><span>Shake</span>
+                  </button>
+                {/if}
+                <button type="button" class="undo-scan-btn" on:click={undoLastScan}>
+                  <Icon name="undo" size={16} /><span>Undo</span>
+                </button>
+              </div>
             </div>
           {/if}
           <button type="button" class="queue-dock-card" on:click={() => openQueueReview()}>
@@ -590,7 +800,12 @@
   {/if}
 
   {#if reviewOpen}
-    <QueueReviewSheet initialIndex={reviewInitialIndex} onClose={closeQueueReview} />
+    <QueueReviewSheet
+      initialIndex={reviewInitialIndex}
+      showBackToScanner={true}
+      onClose={closeQueueReview}
+      onAdded={finishReviewToPantry}
+    />
   {/if}
 
   {#if manualItemOpen}
@@ -776,9 +991,17 @@
   .mode-banner span:not(.mode-dot) { font-size: 0.77rem; color: rgba(255,255,255,0.82); }
 
   .queue-dock-wrap { max-width: 500px; margin: 0 auto 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-  .last-scan-pill { max-width: 100%; display: flex; align-items: center; gap: 7px; background: #ffffff; color: var(--ink); border-radius: 999px; padding: 7px 12px; font-size: 0.8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); }
+  .last-scan-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .scan-undo-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .undo-scan-btn, .shake-enable-btn { min-height: 44px; border: 0; border-radius: 999px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); white-space: nowrap; }
+  .undo-scan-btn { background: #ffffff; color: var(--petrol); }
+  .shake-enable-btn { background: #dce9ee; color: var(--petrol); }
+  .undo-scan-btn:active, .shake-enable-btn:active { transform: translateY(1px); }
+  .last-scan-pill { flex: 1; min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 7px; background: #ffffff; color: var(--ink); border-radius: 999px; padding: 7px 12px; min-height: 44px; font-size: 0.8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); }
   .last-scan-pill > :first-child { color: var(--petrol); flex-shrink: 0; }
+  .last-scan-pill.no-match > :first-child { color: var(--danger); }
   .last-scan-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+  .pill-spinner { width: 14px; height: 14px; flex-shrink: 0; border-radius: 50%; border: 2px solid #c9dce8; border-top-color: var(--petrol); animation: spin 700ms linear infinite; }
   .last-scan-pill strong { color: var(--petrol); font-variant-numeric: tabular-nums; flex-shrink: 0; }
   .queue-dock-card { width: 100%; border: 0; border-radius: 18px; background: rgba(255, 255, 255, 0.97); color: var(--ink); padding: 11px 12px; display: flex; align-items: center; gap: 11px; text-align: left; font: inherit; cursor: pointer; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); }
   .queue-dock-card:focus-visible { outline: 2px solid #8cd4dc; outline-offset: 3px; }

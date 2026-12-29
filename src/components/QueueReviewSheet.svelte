@@ -9,6 +9,9 @@
   import Sheet from './Sheet.svelte';
 
   export let onClose: () => void;
+  /** Called instead of onClose after a batch is committed (e.g. exit scanner to Pantry). */
+  export let onAdded: (() => void) | undefined = undefined;
+  export let showBackToScanner = false;
   export let initialIndex: number | null = null;
 
   let step: 'item' | 'summary' = 'item';
@@ -117,7 +120,8 @@
       },
       4500
     );
-    onClose();
+    if (onAdded) onAdded();
+    else onClose();
   }
 </script>
 
@@ -147,7 +151,7 @@
     </div>
 
     <div class="queue-product-card">
-      <ItemImage image={current.image} name={current.name || 'Item'} size="lg" />
+      <ItemImage image={current.image} name={current.name || 'Item'} size="lg" loading={current.lookupState !== 'done'} />
       <div class="queue-product-copy">
         <span class="stock-pill" class:new-pill={!existing}>{existing ? 'In your pantry' : 'New to pantry'}</span>
         <strong>{current.name || 'Unnamed item'}</strong>
@@ -273,13 +277,16 @@
           <Icon name={currentIndex < items.length - 1 ? 'chevron-right' : 'check'} size={18} />
         </button>
       </div>
-      <div class="footer-links">
-        {#if currentIndex < items.length - 1}
-          <button type="button" class="text-btn" on:click={() => (step = 'summary')}>Skip to summary</button>
-        {:else}
-          <span class="footer-note">One more step, then all added together</span>
-        {/if}
-      </div>
+      {#if showBackToScanner || currentIndex < items.length - 1}
+        <div class="footer-links">
+          {#if showBackToScanner}
+            <button type="button" class="text-btn" on:click={onClose}>Back to scanner</button>
+          {/if}
+          {#if currentIndex < items.length - 1}
+            <button type="button" class="text-btn" on:click={() => (step = 'summary')}>Skip to summary</button>
+          {/if}
+        </div>
+      {/if}
     </div>
   {:else}
     <div class="summary-hero">
@@ -302,7 +309,7 @@
     <div class="summary-list">
       {#each items as entry, index (entry.key)}
         <button type="button" class="summary-row" on:click={() => goToItem(index)}>
-          <ItemImage image={entry.image} name={entry.name || '?'} size="sm" />
+          <ItemImage image={entry.image} name={entry.name || '?'} size="sm" loading={entry.lookupState !== 'done'} />
           <span class="summary-copy">
             <strong class:needs-name={!entry.name.trim()}>{entry.name.trim() || 'Needs a name'}</strong>
             <small>{[entry.brand, entry.size].filter(Boolean).join(' · ') || (entry.barcode ? `…${entry.barcode.slice(-6)}` : 'Manual item')}</small>
@@ -322,6 +329,11 @@
           <Icon name="check" size={20} /> Add all {totalUnits}
         </button>
       </div>
+      {#if showBackToScanner}
+        <div class="footer-links">
+          <button type="button" class="text-btn" on:click={onClose}>Back to scanner</button>
+        </div>
+      {/if}
     </div>
   {/if}
 </Sheet>
@@ -418,9 +430,8 @@
   .footer-buttons { display: flex; gap: 10px; }
   .back-btn { flex: 1; padding-left: 12px; padding-right: 12px; white-space: nowrap; }
   .next-btn { flex: 2; padding-left: 12px; padding-right: 12px; white-space: nowrap; }
-  .footer-links { display: flex; justify-content: center; min-height: 38px; margin-bottom: -6px; }
+  .footer-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; min-height: 38px; margin-bottom: -6px; }
   .footer-links .text-btn { min-height: 36px; font-size: 0.82rem; }
-  .footer-note { font-size: 0.76rem; color: var(--muted); align-self: center; }
 
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) {
