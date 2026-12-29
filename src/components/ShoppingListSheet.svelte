@@ -49,18 +49,12 @@
       <div class="good-icon"><Icon name="cart" size={32} /></div>
       <h3>Your list is empty</h3>
       <p>Pick any items from your pantry to put them on the list — low or out items aren’t added automatically.</p>
-      <button type="button" class="primary-btn full" on:click={onPickItems}>
-        <Icon name="check" size={19} /> Pick items from pantry
-      </button>
     </div>
   {:else}
     <div class="list-actions">
       <button type="button" class="secondary-btn" on:click={copyList}><Icon name="copy" size={17} /> Copy</button>
       <button type="button" class="secondary-btn" on:click={shareList}><Icon name="share" size={17} /> Share list</button>
     </div>
-    <button type="button" class="pick-more-btn" on:click={onPickItems}>
-      <Icon name="check" size={18} /> Add or remove items in pantry
-    </button>
     <ul class="shopping-items">
       {#each selected as item (item.id)}
         {@const status = stockStatus(item)}
@@ -81,15 +75,20 @@
       <button type="button" class="text-btn" on:click={clearPicks}>Clear list</button>
     </div>
   {/if}
-  <button type="button" class="primary-btn full scan-bought-btn" on:click={onScanAdd}>
-    <Icon name="scan" size={19} /> Scan groceries to add
-  </button>
+  <div class="source-actions">
+    <button type="button" class="secondary-btn" on:click={onScanAdd}>
+      <Icon name="scan" size={18} /> Scan groceries
+    </button>
+    <button type="button" class="secondary-btn" on:click={onPickItems}>
+      <Icon name="check" size={18} /> Add/remove items
+    </button>
+  </div>
 </Sheet>
 
 <style>
-  .list-actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 10px; margin-bottom: 10px; }
-  .pick-more-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; background: #e6f0f5; color: var(--petrol); border-radius: 13px; min-height: 46px; padding: 10px 14px; font: inherit; font-size: 0.88rem; font-weight: 700; cursor: pointer; margin-bottom: 10px; }
-  .pick-more-btn:hover { background: #d9e9f2; }
+  .list-actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 10px; margin-bottom: 12px; }
+  .source-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+  .source-actions .secondary-btn { min-height: 50px; padding: 10px 8px; font-size: 0.88rem; gap: 6px; white-space: nowrap; }
   .shopping-items { list-style: none; margin: 0; padding: 0; }
   .shopping-items li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
   .shopping-items li:last-child { border-bottom: 0; }
@@ -107,9 +106,8 @@
   .remove-btn { width: 40px; height: 40px; border: 0; border-radius: 12px; background: #f0f5f8; color: var(--muted); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
   .remove-btn:hover { color: var(--danger); background: #fbe6e2; }
   .list-footer-row { display: flex; justify-content: flex-end; margin-top: 4px; }
-  .scan-bought-btn { margin-top: 14px; }
-  .all-good { text-align: center; padding: 20px 8px 10px; }
+  .all-good { text-align: center; padding: 20px 8px 6px; }
   .good-icon { width: 64px; height: 64px; border-radius: 20px; background: #e6f0f5; color: var(--petrol); display: grid; place-items: center; margin: 0 auto 12px; }
   .all-good h3 { margin: 0 0 6px; font-size: 1.05rem; }
-  .all-good p { margin: 0 auto 18px; max-width: 360px; color: var(--muted); font-size: 0.86rem; line-height: 1.45; }
+  .all-good p { margin: 0 auto 4px; max-width: 360px; color: var(--muted); font-size: 0.86rem; line-height: 1.45; }
 </style>
