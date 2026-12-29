@@ -125,7 +125,9 @@
         <button type="button" class="icon-btn outlined cart-btn" aria-label={listCount > 0 ? `Open shopping list, ${listCount} items selected` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
           <Icon name="cart" size={20} />
           {#if listCount > 0}
-            <span class="cart-badge" aria-hidden="true">{listCount > 99 ? '99+' : listCount}</span>
+            {#key listCount}
+              <span class="cart-badge" aria-hidden="true">{listCount > 99 ? '99+' : listCount}</span>
+            {/key}
           {/if}
         </button>
         <button type="button" class="icon-btn outlined" aria-label="Settings and backup" on:click={onOpenSettings}>
@@ -344,12 +346,61 @@
   .pantry-sticky .inventory-controls { margin: 0; }
   .pantry-sticky .filter-scroll { margin: 0 -16px; padding-left: 16px; padding-right: 16px; padding-bottom: 3px; }
   .cart-btn { position: relative; }
-  .cart-badge { position: absolute; top: -3px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--amber-strong-bg); color: var(--amber-strong-ink); font-size: 0.7rem; font-weight: 800; line-height: 1; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; }
+  .cart-badge { position: absolute; top: -3px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--amber-strong-bg); color: var(--amber-strong-ink); font-size: 0.7rem; font-weight: 800; line-height: 1; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; animation: badge-pop 220ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+  .pantry-sticky .header-actions .icon-btn {
+    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+  }
+  .pantry-sticky .header-actions .icon-btn :global(svg) {
+    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .pantry-sticky .header-actions .icon-btn:active {
+    transform: translateY(2px) scale(0.88);
+    background: var(--ice-soft);
+    box-shadow: 0 1px 3px rgba(27, 79, 114, 0.12), inset 0 2px 4px rgba(27, 79, 114, 0.16);
+    transition-duration: 90ms;
+  }
+  .pantry-sticky .header-actions .icon-btn:active :global(svg) {
+    transform: scale(0.94);
+  }
+  @media (hover: hover) {
+    .pantry-sticky .header-actions .icon-btn:hover {
+      transform: translateY(-1.5px);
+      box-shadow: 0 5px 14px rgba(27, 79, 114, 0.13);
+    }
+    .pantry-sticky .header-actions .icon-btn:hover:active {
+      transform: translateY(1px) scale(0.88);
+      box-shadow: 0 1px 3px rgba(27, 79, 114, 0.12), inset 0 2px 4px rgba(27, 79, 114, 0.16);
+    }
+  }
+  .search-toggle.active {
+    background: var(--ice);
+    color: var(--petrol);
+    box-shadow: inset 0 1px 3px rgba(27, 79, 114, 0.16), 0 1px 2px rgba(27, 79, 114, 0.06);
+  }
+  .search-toggle.active :global(svg) {
+    animation: search-pop 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  @keyframes search-pop {
+    0% { transform: scale(0.8); }
+    100% { transform: scale(1); }
+  }
+  @keyframes badge-pop {
+    0% { transform: scale(0.6); }
+    100% { transform: scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pantry-sticky .header-actions .icon-btn,
+    .pantry-sticky .header-actions .icon-btn :global(svg) { transition: none; }
+    .pantry-sticky .header-actions .icon-btn:active,
+    .pantry-sticky .header-actions .icon-btn:hover { transform: none; }
+    .search-toggle.active :global(svg),
+    .cart-badge { animation: none; }
+  }
 
   .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: 2px 0 10px; font-size: 0.78rem; }
 
   .inventory-controls { margin-top: 0; }
-  .search-toggle.active { background: var(--ice); color: var(--petrol); box-shadow: none; }
   @media (max-width: 370px) {
     .pantry-sticky .header-actions { gap: 5px; }
     .pantry-sticky .sticky-page-header { gap: 8px; }
