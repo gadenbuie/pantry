@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { pantry } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
   import { shoppingList, selectedShoppingItems } from '../lib/shoppingList';
@@ -20,6 +20,7 @@
   export let pickMode = false;
 
   let query = '';
+  let searchOpen = false;
   let filter: PantryFilter = 'all';
   let sort: PantrySort = 'name';
   let showShoppingList = false;
@@ -50,6 +51,25 @@
   $: queueCount = $scanQueue.items.length;
   $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
   $: visibleItems = filterAndSortItems($pantry.items, $pantry.movements, { query, filter, sort });
+  $: if (allCount === 0 && searchOpen) {
+    searchOpen = false;
+    query = '';
+  }
+
+  function closeSearch() {
+    searchOpen = false;
+    query = '';
+  }
+
+  async function toggleSearch() {
+    if (searchOpen) {
+      closeSearch();
+      return;
+    }
+    searchOpen = true;
+    await tick();
+    searchInput?.focus();
+  }
 
   function quickAdjust(item: PantryItem, delta: number, event: MouseEvent) {
     event.stopPropagation();
@@ -69,7 +89,12 @@
 </script>
 
 <svelte:window on:keydown={(event) => {
-  if (event.key === 'Escape' && pickMode && !showShoppingList && !showQueueReview) pickMode = false;
+  if (event.key !== 'Escape' || showShoppingList || showQueueReview) return;
+  if (searchOpen) {
+    closeSearch();
+  } else if (pickMode) {
+    pickMode = false;
+  }
 }} />
 
 <div class="page pantry-page" class:picking={pickMode}>
@@ -83,6 +108,20 @@
         <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
           <Icon name="plus" size={21} />
         </button>
+        {#if allCount > 0}
+          <button
+            type="button"
+            class="icon-btn outlined search-toggle"
+            class:active={searchOpen}
+            aria-label={searchOpen ? 'Close search' : 'Search pantry'}
+            aria-expanded={searchOpen}
+            aria-controls="pantry-search-input"
+            title={searchOpen ? 'Close search' : 'Search pantry'}
+            on:click={toggleSearch}
+          >
+            <Icon name={searchOpen ? 'close' : 'search'} size={20} />
+          </button>
+        {/if}
         <button type="button" class="icon-btn outlined cart-btn" aria-label={listCount > 0 ? `Open shopping list, ${listCount} items selected` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
           <Icon name="cart" size={20} />
           {#if listCount > 0}
@@ -97,16 +136,18 @@
 
     {#if allCount > 0}
       <section class="inventory-controls" aria-label="Search and filter pantry">
-        <div class="search-box">
-          <Icon name="search" size={19} />
-          <input bind:this={searchInput} type="search" bind:value={query} placeholder="Search your pantry…" aria-label="Search your pantry" />
-          {#if query}
-            <button type="button" class="clear-search" aria-label="Clear search" on:click={() => (query = '')}><Icon name="close" size={16} /></button>
-          {/if}
-          <button type="button" class="search-scan" aria-label="Scan barcode to check stock" title="Scan to check stock" on:click={() => onStartScan('check')}>
-            <Icon name="barcode" size={21} />
-          </button>
-        </div>
+        {#if searchOpen}
+          <div class="search-box">
+            <Icon name="search" size={19} />
+            <input id="pantry-search-input" bind:this={searchInput} type="search" bind:value={query} placeholder="Search your pantry…" aria-label="Search your pantry" />
+            {#if query}
+              <button type="button" class="clear-search" aria-label="Clear search" on:click={() => { query = ''; searchInput?.focus(); }}><Icon name="close" size={16} /></button>
+            {/if}
+            <button type="button" class="search-scan" aria-label="Scan barcode to check stock" title="Scan to check stock" on:click={() => onStartScan('check')}>
+              <Icon name="barcode" size={21} />
+            </button>
+          </div>
+        {/if}
 
         <div class="filter-scroll" role="group" aria-label="Filter items">
           <button type="button" class="filter-chip" class:active={filter === 'all'} aria-pressed={filter === 'all'} on:click={() => (filter = 'all')}>All <span>{allCount}</span></button>
@@ -308,7 +349,12 @@
   .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: 2px 0 10px; font-size: 0.78rem; }
 
   .inventory-controls { margin-top: 0; }
-  .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 16px; padding: 0 7px 0 14px; min-height: 50px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
+  .search-toggle.active { background: var(--ice); color: var(--petrol); box-shadow: none; }
+  @media (max-width: 370px) {
+    .pantry-sticky .header-actions { gap: 5px; }
+    .pantry-sticky .sticky-page-header { gap: 8px; }
+  }
+  .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 16px; padding: 0 7px 0 14px; min-height: 50px; margin-top: 2px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
   .search-box > :global(svg) { color: #4b5a63; flex-shrink: 0; }
   .search-box input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 1rem; color: var(--ink); height: 48px; outline: none; appearance: none; -webkit-appearance: none; }
   .search-box input::placeholder { color: #4b5a63; opacity: 1; }
