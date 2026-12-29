@@ -23,7 +23,13 @@
 html { background: var(--bg); -webkit-tap-highlight-color: transparent; }
 body { margin: 0; min-width: 320px; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--ink); }
 button, input, select { font-family: inherit; }
-button { -webkit-tap-highlight-color: transparent; }
+button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; -ms-touch-action: manipulation; }
+.qty-btn, .stepper, .stepper button, .mini-stepper, .mini-stepper button, .card-controls {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 img { max-width: 100%; }
 
@@ -47,9 +53,9 @@ img { max-width: 100%; }
 
 .card {
   background: var(--surface);
-  border: 1px solid var(--line-soft);
+  border: 0;
   border-radius: 22px;
-  box-shadow: 0 3px 14px rgba(24, 42, 32, 0.035);
+  box-shadow: 0 3px 14px rgba(24, 42, 32, 0.05);
 }
 
 .primary-btn, .secondary-btn, .danger-btn {
@@ -64,15 +70,15 @@ img { max-width: 100%; }
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1px solid transparent;
+  border: 0;
   transition: background 120ms ease, transform 120ms ease;
 }
 .primary-btn { background: var(--green); color: #fff; }
 .primary-btn:hover { background: var(--green-dark); }
 .primary-btn:active, .secondary-btn:active { transform: scale(0.99); }
 .primary-btn:disabled, .secondary-btn:disabled { opacity: 0.45; cursor: default; }
-.secondary-btn { background: #fff; color: var(--ink); border-color: var(--line); }
-.secondary-btn:hover { background: #f5f7f3; }
+.secondary-btn { background: #eef2ed; color: var(--ink); }
+.secondary-btn:hover { background: #e3ebe4; }
 .danger-btn { background: #c64938; color: #fff; }
 .full { width: 100%; }
 
@@ -103,7 +109,7 @@ img { max-width: 100%; }
   cursor: pointer;
   flex-shrink: 0;
 }
-.icon-btn.outlined { background: #fff; color: var(--ink-soft); border: 1px solid var(--line); }
+.icon-btn.outlined { background: #fff; color: var(--ink-soft); border: 0; box-shadow: 0 2px 8px rgba(24, 42, 32, 0.06); }
 .icon-btn.subtle { background: #f0f2ed; color: var(--ink-soft); }
 
 @media (min-width: 960px) {

@@ -124,7 +124,7 @@
 </Sheet>
 
 <style>
-  .storage-card { background: #eef5ef; border: 1px solid #d6e7db; border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+  .storage-card { background: #eef5ef; border: 0; border-radius: 16px; padding: 14px; margin-bottom: 12px; }
   .storage-card.dev { background: #fff7e4; border-color: #f0dfb6; }
   .storage-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .storage-card-top strong { font-size: 0.93rem; }
@@ -144,7 +144,7 @@
   h3.spaced { margin-top: 26px; }
   .section-note { margin: 0 0 10px; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
   .button-stack { display: flex; flex-direction: column; gap: 8px; }
-  .setting-action { width: 100%; display: flex; align-items: center; gap: 12px; border: 1px solid var(--line-soft); background: #fff; border-radius: 14px; padding: 12px 14px; color: var(--ink); font: inherit; cursor: pointer; text-align: left; min-height: 62px; }
+  .setting-action { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: #f3f5f0; border-radius: 14px; padding: 12px 14px; color: var(--ink); font: inherit; cursor: pointer; text-align: left; min-height: 62px; }
   .setting-action > :first-child { color: var(--green); flex-shrink: 0; }
   .setting-action span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .setting-action strong { font-size: 0.9rem; }

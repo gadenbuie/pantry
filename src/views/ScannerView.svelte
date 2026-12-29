@@ -572,7 +572,7 @@
     width: 44px;
     height: 44px;
     border-radius: 14px;
-    border: 1px solid rgba(255,255,255,0.16);
+    border: 0;
     background: rgba(12, 22, 17, 0.6);
     backdrop-filter: blur(8px);
     color: #fff;
@@ -587,7 +587,7 @@
     backdrop-filter: blur(10px);
     padding: 4px;
     border-radius: 15px;
-    border: 1px solid rgba(255,255,255,0.15);
+    border: 0;
   }
   .mode-segment button {
     border: 0;
@@ -662,7 +662,7 @@
   .camera-placeholder p { margin: 0 0 18px; max-width: 360px; font-size: 0.88rem; line-height: 1.5; color: #aebeb4; }
   .camera-spinner { width: 42px; height: 42px; border: 3px solid rgba(255,255,255,0.2); border-top-color: #8be0b1; border-radius: 50%; animation: spin 800ms linear infinite; }
   .camera-error-icon { width: 64px; height: 64px; border-radius: 20px; background: rgba(255,255,255,0.09); display: grid; place-items: center; color: #efb35b; }
-  .retry-btn { border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.12); color: #fff; border-radius: 13px; min-height: 46px; padding: 10px 16px; font: inherit; font-weight: 700; font-size: 0.9rem; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+  .retry-btn { border: 0; background: rgba(255,255,255,0.12); color: #fff; border-radius: 13px; min-height: 46px; padding: 10px 16px; font: inherit; font-weight: 700; font-size: 0.9rem; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 
   .scanner-bottom {
     position: absolute;
@@ -681,7 +681,7 @@
     gap: 11px;
     background: rgba(15, 27, 21, 0.74);
     backdrop-filter: blur(10px);
-    border: 1px solid rgba(255,255,255,0.13);
+    border: 0;
     border-radius: 16px;
     padding: 11px 14px;
   }
@@ -697,7 +697,7 @@
     flex: 1;
     min-height: 50px;
     border-radius: 14px;
-    border: 1px solid rgba(255,255,255,0.16);
+    border: 0;
     background: rgba(22, 34, 28, 0.82);
     color: #fff;
     font: inherit;
@@ -717,9 +717,9 @@
 
   .barcode-form { display: flex; flex-direction: column; }
   .field-label { font-size: 0.85rem; font-weight: 700; margin-bottom: 7px; color: var(--ink-soft); }
-  .barcode-input { min-height: 56px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; font: inherit; font-size: 1.3rem; letter-spacing: 0.06em; font-weight: 700; color: var(--ink); background: #fff; }
+  .barcode-input { min-height: 56px; border: 0; border-radius: 14px; padding: 10px 14px; font: inherit; font-size: 1.3rem; letter-spacing: 0.06em; font-weight: 700; color: var(--ink); background: #eef1eb; appearance: none; -webkit-appearance: none; box-shadow: none; }
   .barcode-input:focus { outline: 2px solid var(--green); border-color: transparent; }
-  .barcode-input.invalid { border-color: var(--danger); }
+  .barcode-input.invalid { outline: 2px solid var(--danger); }
   .barcode-error { margin: 7px 0 0; font-size: 0.82rem; color: var(--danger); font-weight: 600; }
   .barcode-help { margin: 8px 0 16px; font-size: 0.8rem; color: var(--muted); line-height: 1.4; }
   .manual-item-link { margin: 10px auto 0; color: var(--muted); }

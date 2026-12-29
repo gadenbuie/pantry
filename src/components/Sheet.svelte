@@ -84,6 +84,7 @@
     width: min(100%, 560px);
     max-height: min(92dvh, 900px);
     background: var(--surface);
+    color: var(--ink);
     border-radius: 28px 28px 0 0;
     box-shadow: 0 -12px 50px rgba(20, 35, 27, 0.2);
     display: flex;
@@ -123,6 +124,7 @@
     overflow-wrap: anywhere;
   }
   .sheet-body {
+    color: var(--ink);
     overflow-y: auto;
     padding: 20px 22px 22px;
     -webkit-overflow-scrolling: touch;

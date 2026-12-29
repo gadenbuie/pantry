@@ -49,7 +49,7 @@
 <div class="page pantry-page">
   <header class="pantry-header">
     <div>
-      <div class="brand-mark"><span class="brand-dot"></span> PANTRY</div>
+      <div class="brand-mark"><img src="/icon.svg?v=2" alt="" width="20" height="20" /> PANTRY</div>
       <h1>What's in your kitchen</h1>
       <p>{allCount === 0 ? 'Scan, track, and shop with confidence.' : `${allCount} ${allCount === 1 ? 'item' : 'items'} tracked · ${$pantry.items.reduce((sum, item) => sum + item.quantity, 0)} total in stock`}</p>
     </div>
@@ -209,10 +209,10 @@
 {/if}
 
 <style>
-  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff4d8; color: #6b4b0e; border: 1px solid #f1ddb0; border-radius: 12px; padding: 9px 12px; margin: -8px 0 14px; font-size: 0.78rem; }
+  .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff4d8; color: #6b4b0e; border: 0; border-radius: 12px; padding: 9px 12px; margin: -8px 0 14px; font-size: 0.78rem; }
   .pantry-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 22px; }
   .brand-mark { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.14em; color: var(--green); margin-bottom: 7px; }
-  .brand-dot { width: 8px; height: 8px; border-radius: 50%; background: #e7aa48; }
+  .brand-mark img { width: 20px; height: 20px; border-radius: 5px; display: block; }
   h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.1rem); letter-spacing: -0.04em; line-height: 1.12; }
   .pantry-header p { margin: 6px 0 0; color: var(--muted); font-size: 0.88rem; }
   .header-actions { display: flex; gap: 8px; padding-top: 14px; }
@@ -235,7 +235,7 @@
   }
   .action-card:active { transform: scale(0.985); }
   .add-card { background: var(--green); color: #fff; box-shadow: 0 8px 22px rgba(31, 90, 67, 0.2); }
-  .use-card { background: #f8e8dc; color: #6f381d; border: 1px solid #efd4c0; }
+  .use-card { background: #f8e8dc; color: #6f381d; border: 0; }
   .action-icon { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: rgba(255,255,255,0.17); }
   .use-card .action-icon { background: rgba(199, 98, 47, 0.12); color: #b25b2d; }
   .action-copy { display: flex; flex-direction: column; gap: 2px; padding-right: 10px; }
@@ -243,7 +243,7 @@
   .action-copy small { font-size: 0.76rem; opacity: 0.8; line-height: 1.25; }
   .action-card :global(.action-arrow) { position: absolute; right: 12px; bottom: 16px; opacity: 0.45; }
 
-  .restock-banner { display: flex; align-items: center; gap: 11px; background: #fff5df; border: 1px solid #f3dfb5; border-radius: 16px; padding: 11px 12px; margin-bottom: 16px; }
+  .restock-banner { display: flex; align-items: center; gap: 11px; background: #fff5df; border: 0; border-radius: 16px; padding: 11px 12px; margin-bottom: 16px; }
   .restock-icon { width: 38px; height: 38px; border-radius: 11px; background: #fbe6b9; color: #8a5a0c; display: grid; place-items: center; flex-shrink: 0; }
   .restock-copy { border: 0; background: none; padding: 0; font: inherit; text-align: left; flex: 1; display: flex; flex-direction: column; cursor: pointer; min-height: 38px; justify-content: center; }
   .restock-copy strong { font-size: 0.87rem; color: #553914; }
@@ -251,7 +251,7 @@
   .restock-link { border: 0; background: #fff; color: #6f4b15; border-radius: 10px; padding: 9px 13px; min-height: 38px; font: inherit; font-weight: 700; font-size: 0.8rem; cursor: pointer; }
 
   .inventory-controls { margin-top: 4px; }
-  .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 0 6px 0 14px; min-height: 52px; box-shadow: 0 2px 8px rgba(25, 40, 30, 0.025); }
+  .search-box { display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 16px; padding: 0 6px 0 14px; min-height: 52px; box-shadow: 0 2px 9px rgba(25, 40, 30, 0.055); }
   .search-box > :global(svg) { color: #7d8981; flex-shrink: 0; }
   .search-box input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 1rem; color: var(--ink); height: 50px; outline: none; appearance: none; -webkit-appearance: none; }
   .search-box input::-webkit-search-cancel-button { display: none; }
@@ -262,7 +262,7 @@
 
   .filter-scroll { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; padding: 12px 0 6px; }
   .filter-scroll::-webkit-scrollbar { display: none; }
-  .filter-chip { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: #fff; color: var(--ink-soft); border-radius: 999px; padding: 9px 13px; min-height: 38px; font: inherit; font-size: 0.82rem; font-weight: 650; cursor: pointer; }
+  .filter-chip { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border: 0; background: #fff; color: var(--ink-soft); border-radius: 999px; padding: 9px 13px; min-height: 38px; font: inherit; font-size: 0.82rem; font-weight: 650; cursor: pointer; }
   .filter-chip span { font-size: 0.75rem; color: var(--muted); }
   .filter-chip.active { background: #1f5a43; color: #fff; border-color: #1f5a43; }
   .filter-chip.active span { color: rgba(255,255,255,0.8); }
@@ -271,9 +271,9 @@
   .sort-select select { border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; font-size: 0.8rem; padding: 5px 2px; cursor: pointer; outline: none; }
 
   .pantry-grid { display: grid; grid-template-columns: 1fr; gap: 9px; }
-  .pantry-card { background: #fff; border: 1px solid var(--line-soft); border-radius: 18px; padding: 11px 11px 11px 12px; display: flex; align-items: center; gap: 8px; box-shadow: 0 2px 7px rgba(25, 40, 30, 0.025); }
-  .pantry-card.status-out { background: #fffafa; border-color: #f4dcd7; }
-  .pantry-card.status-low { border-color: #f1e4c8; }
+  .pantry-card { background: #fff; border: 0; border-radius: 18px; padding: 11px 11px 11px 12px; display: flex; align-items: center; gap: 8px; box-shadow: 0 2px 9px rgba(25, 40, 30, 0.055); }
+  .pantry-card.status-out { background: #fff7f5; }
+  .pantry-card.status-low { background: #fffdf6; }
   .item-main { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; font: inherit; color: inherit; text-align: left; display: flex; align-items: center; gap: 12px; cursor: pointer; }
   .item-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
   .item-name { font-size: 0.94rem; line-height: 1.25; overflow-wrap: anywhere; }

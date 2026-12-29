@@ -48,18 +48,18 @@
 <div class="app-shell">
   <aside class="side-nav" aria-label="Primary navigation">
     <button type="button" class="side-brand" on:click={() => (tab = 'pantry')}>
-      <span class="logo-badge"><Icon name="archive" size={23} /></span>
+      <img class="logo-badge" src="/icon.svg?v=2" alt="" width="42" height="42" />
       <span><strong>Pantry</strong><small>Scan & track</small></span>
     </button>
 
     <nav class="side-links">
-      <button type="button" class:active={tab === 'pantry' && !scanMode} on:click={() => { tab = 'pantry'; scanMode = null; }}>
+      <button type="button" class:active={tab === 'pantry' && !scanMode} aria-current={tab === 'pantry' && !scanMode ? 'page' : undefined} on:click={() => { tab = 'pantry'; scanMode = null; }}>
         <Icon name="home" size={20} /><span>My pantry</span>
       </button>
       <button type="button" class:active={Boolean(scanMode)} on:click={() => startScan('add')}>
         <Icon name="scan" size={20} /><span>Scan barcodes</span>
       </button>
-      <button type="button" class:active={tab === 'insights' && !scanMode} on:click={() => { tab = 'insights'; scanMode = null; }}>
+      <button type="button" class:active={tab === 'insights' && !scanMode} aria-current={tab === 'insights' && !scanMode ? 'page' : undefined} on:click={() => { tab = 'insights'; scanMode = null; }}>
         <Icon name="chart" size={20} /><span>Usage & activity</span>
       </button>
     </nav>
@@ -90,7 +90,7 @@
   </main>
 
   <nav class="bottom-nav" aria-label="Primary navigation">
-    <button type="button" class:active={tab === 'pantry'} on:click={() => (tab = 'pantry')}>
+    <button type="button" class="tab-btn" class:active={tab === 'pantry'} aria-current={tab === 'pantry' ? 'page' : undefined} on:click={() => (tab = 'pantry')}>
       <Icon name="home" size={21} />
       <span>Pantry</span>
     </button>
@@ -98,7 +98,7 @@
       <span class="scan-circle"><Icon name="scan" size={26} strokeWidth={2.1} /></span>
       <span>Scan</span>
     </button>
-    <button type="button" class:active={tab === 'insights'} on:click={() => (tab = 'insights')}>
+    <button type="button" class="tab-btn" class:active={tab === 'insights'} aria-current={tab === 'insights' ? 'page' : undefined} on:click={() => (tab = 'insights')}>
       <Icon name="chart" size={21} />
       <span>Usage</span>
     </button>
@@ -164,8 +164,9 @@
     gap: 4px;
     cursor: pointer;
   }
-  .bottom-nav button.active { color: var(--green); }
-  .bottom-nav .scan-nav-btn { position: relative; color: var(--green); gap: 2px; margin-top: -20px; }
+  .bottom-nav .tab-btn { position: relative; margin: 2px 6px; min-height: 54px; border-radius: 15px; color: #6e7a72; transition: background 140ms ease, color 140ms ease; }
+  .bottom-nav .tab-btn.active { background: #dfeee4; color: #154f38; font-weight: 800; }
+  .bottom-nav .scan-nav-btn { position: relative; color: #6e7a72; gap: 2px; margin-top: -20px; }
   .scan-circle {
     width: 54px;
     height: 54px;
@@ -195,14 +196,14 @@
       z-index: 30;
     }
     .side-brand { display: flex; align-items: center; gap: 11px; border: 0; background: none; font: inherit; text-align: left; padding: 0 8px; cursor: pointer; margin-bottom: 34px; }
-    .logo-badge { width: 42px; height: 42px; border-radius: 13px; background: var(--green); color: #fff; display: grid; place-items: center; }
+    .logo-badge { width: 42px; height: 42px; border-radius: 12px; display: block; flex-shrink: 0; box-shadow: 0 2px 7px rgba(31,90,67,0.18); }
     .side-brand > span:last-child { display: flex; flex-direction: column; }
     .side-brand strong { font-size: 1.2rem; letter-spacing: -0.03em; }
     .side-brand small { color: var(--muted); font-size: 0.76rem; }
     .side-links { display: flex; flex-direction: column; gap: 6px; }
-    .side-links button, .side-settings { display: flex; align-items: center; gap: 12px; min-height: 48px; border-radius: 13px; border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; font-size: 0.92rem; padding: 0 14px; cursor: pointer; text-align: left; }
+    .side-links button, .side-settings { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; border-radius: 13px; border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; font-size: 0.92rem; padding: 0 14px; cursor: pointer; text-align: left; }
     .side-links button:hover, .side-settings:hover { background: #f1f3ee; }
-    .side-links button.active { background: #e7f0eb; color: var(--green); font-weight: 750; }
+    .side-links button.active { background: #dfede4; color: #144e37; font-weight: 800; box-shadow: inset 4px 0 0 var(--green); }
     .side-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
     .local-card { background: #f1f5ef; border-radius: 14px; padding: 12px; display: flex; gap: 9px; align-items: flex-start; }
     .status-dot-green { width: 8px; height: 8px; border-radius: 50%; background: #3b8f62; margin-top: 5px; flex-shrink: 0; }

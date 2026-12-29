@@ -28,7 +28,7 @@
     border-radius: 13px;
     object-fit: contain;
     background: #fff;
-    border: 1px solid var(--line);
+    border: 0;
   }
   .placeholder {
     display: grid;

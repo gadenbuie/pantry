@@ -1,5 +1,13 @@
-const CACHE = 'pantry-shell-__BUILD_ID__';
-const CORE = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
+const CACHE = 'pantry-shell-icons2-__BUILD_ID__';
+const CORE = [
+  '/',
+  '/manifest.webmanifest',
+  '/favicon.ico',
+  '/icon.svg?v=2',
+  '/icons/apple-touch-icon.png',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

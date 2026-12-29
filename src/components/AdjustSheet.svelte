@@ -372,8 +372,8 @@
   .mode-switch button.active { background: #fff; color: var(--ink); box-shadow: 0 2px 8px rgba(20, 35, 27, 0.08); }
   .check-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .amount-card {
-    background: var(--surface-muted);
-    border: 1px solid var(--line-soft);
+    background: #eef1eb;
+    border: 0;
     border-radius: 18px;
     padding: 16px;
     margin-bottom: 16px;
@@ -387,8 +387,9 @@
     display: flex;
     align-items: center;
     background: #fff;
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: 14px;
+    box-shadow: 0 1px 5px rgba(24, 42, 32, 0.08);
     overflow: hidden;
     flex-shrink: 0;
   }
@@ -421,7 +422,7 @@
   .quick-chips button {
     flex: 1;
     min-height: 38px;
-    border: 1px solid var(--line);
+    border: 0;
     background: #fff;
     color: var(--ink-soft);
     border-radius: 10px;
@@ -430,7 +431,7 @@
     font-size: 0.88rem;
     cursor: pointer;
   }
-  .quick-chips button.active { background: #e3f0e8; border-color: #8ab89e; color: var(--green); }
+  .quick-chips button.active { background: #d9ecdf; color: var(--green); }
   .confirm-btn { min-height: 54px; font-size: 1rem; }
   .use-btn { background: #c96b3b; }
   .use-btn:hover { background: #b75d2f; }
@@ -474,22 +475,25 @@
   .field input {
     width: 100%;
     min-height: 48px;
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: 13px;
     padding: 10px 13px;
-    background: #fff;
+    appearance: none;
+    -webkit-appearance: none;
+    box-shadow: none;
+    background: #eef1eb;
     color: var(--ink);
     font: inherit;
     font-size: 1rem;
   }
-  .field input:focus { outline: 2px solid var(--green); border-color: transparent; }
+  .field input:focus { outline: 2px solid var(--green); background: #fff; }
   .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .error-text { color: var(--danger); font-size: 0.8rem; }
   .threshold-field { margin-top: 2px; }
-  .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #fff; border: 1px solid var(--line); border-radius: 13px; padding: 6px 8px 6px 13px; }
+  .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #eef1eb; border: 0; border-radius: 13px; padding: 6px 8px 6px 13px; }
   .muted-note { font-size: 0.82rem; color: var(--muted); }
   .mini-stepper { display: flex; align-items: center; gap: 10px; }
-  .mini-stepper button { width: 38px; height: 38px; border-radius: 9px; border: 0; background: #f0f3ee; font: inherit; font-size: 1.2rem; font-weight: 700; color: var(--green); cursor: pointer; }
+  .mini-stepper button { width: 38px; height: 38px; border-radius: 9px; border: 0; background: #e1e9e1; font: inherit; font-size: 1.2rem; font-weight: 700; color: var(--green); cursor: pointer; }
   .mini-stepper strong { min-width: 20px; text-align: center; }
   .unttracked-note { margin-top: 16px; font-size: 0.84rem; color: var(--muted); line-height: 1.45; background: #fff8ea; border-radius: 12px; padding: 11px 13px; }
   @keyframes spin { to { transform: rotate(360deg); } }
