@@ -13,7 +13,7 @@ web
 
 ## Product Purpose
 
-Pantry is a phone-first household pantry tracker that makes knowing what you have — and what you need to buy — nearly effortless. Success means scanning and confirming an item is faster than typing or thinking about it, stock counts stay trustworthy across both spouses' phones, and low/out-of-stock items plus usage pace answer "what should we buy?" without manual list upkeep.
+Pantry is a phone-first household pantry tracker that makes knowing what you have — and what you need to buy — nearly effortless. Success means scanning and confirming an item is faster than typing or thinking about it, stock counts stay trustworthy across both spouses' phones, and low/out-of-stock filters plus usage pace answer "what should we buy?" while the grocery list itself only includes items the user explicitly picks.
 
 ## Positioning
 

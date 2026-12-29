@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { pantry } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
+  import { shoppingList, selectedShoppingItems } from '../lib/shoppingList';
   import { DATA_PROFILE } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import { filterAndSortItems, stockStatus } from '../lib/pantry';
@@ -16,6 +17,7 @@
   export let onOpenItem: (id: string) => void;
   export let onOpenSettings: () => void;
   export let onLoadDemo: () => void;
+  export let pickMode = false;
 
   let query = '';
   let filter: PantryFilter = 'all';
@@ -42,6 +44,9 @@
   $: outCount = $pantry.items.filter((item) => stockStatus(item) === 'out').length;
   $: lowCount = $pantry.items.filter((item) => stockStatus(item) === 'low').length;
   $: needCount = outCount + lowCount;
+  $: selectedIds = new Set($shoppingList);
+  $: selectedItems = selectedShoppingItems($pantry.items, $shoppingList);
+  $: listCount = selectedItems.length;
   $: queueCount = $scanQueue.items.length;
   $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
   $: visibleItems = filterAndSortItems($pantry.items, $pantry.movements, { query, filter, sort });
@@ -63,7 +68,11 @@
 
 </script>
 
-<div class="page pantry-page">
+<svelte:window on:keydown={(event) => {
+  if (event.key === 'Escape' && pickMode && !showShoppingList && !showQueueReview) pickMode = false;
+}} />
+
+<div class="page pantry-page" class:picking={pickMode}>
   <div class="sticky-sentinel" bind:this={stickySentinel} aria-hidden="true"></div>
   <div class="pantry-sticky" class:is-stuck={stickyControlsActive}>
     <header class="sticky-page-header">
@@ -74,10 +83,10 @@
         <button type="button" class="icon-btn outlined" aria-label="Add item manually" title="Add manually" on:click={() => onManualAdd()}>
           <Icon name="plus" size={21} />
         </button>
-        <button type="button" class="icon-btn outlined cart-btn" aria-label={needCount > 0 ? `Open shopping list, ${needCount} items need restocking` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
+        <button type="button" class="icon-btn outlined cart-btn" aria-label={listCount > 0 ? `Open shopping list, ${listCount} items selected` : 'Open shopping list'} title="Shopping list" on:click={() => (showShoppingList = true)}>
           <Icon name="cart" size={20} />
-          {#if needCount > 0}
-            <span class="cart-badge" aria-hidden="true">{needCount > 99 ? '99+' : needCount}</span>
+          {#if listCount > 0}
+            <span class="cart-badge" aria-hidden="true">{listCount > 99 ? '99+' : listCount}</span>
           {/if}
         </button>
         <button type="button" class="icon-btn outlined" aria-label="Settings and backup" on:click={onOpenSettings}>
@@ -151,17 +160,34 @@
       <button type="button" class="text-btn demo-link" on:click={onLoadDemo}><Icon name="sparkles" size={15} /> Or explore with sample pantry data</button>
     </section>
   {:else}
+    {#if pickMode}
+      <div class="pick-banner" role="status">
+        <Icon name="check" size={17} strokeWidth={2.6} />
+        <span>Tap items to check or uncheck them for your shopping list.</span>
+      </div>
+    {/if}
     <div class="results-bar">
       <span>{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}</span>
-      <label class="sort-select">
-        <span class="sr-only">Sort items by</span>
-        <select bind:value={sort}>
-          <option value="name">Name</option>
-          <option value="quantity">Lowest quantity</option>
-          <option value="recent">Recently updated</option>
-          <option value="usage">Most used</option>
-        </select>
-      </label>
+      <div class="results-right">
+        <button
+          type="button"
+          class="pick-toggle-btn"
+          class:active={pickMode}
+          aria-pressed={pickMode}
+          on:click={() => (pickMode = !pickMode)}
+        >
+          <Icon name="check" size={16} strokeWidth={2.5} /> {pickMode ? 'Stop picking' : 'Pick for list'}
+        </button>
+        <label class="sort-select">
+          <span class="sr-only">Sort items by</span>
+          <select bind:value={sort}>
+            <option value="name">Name</option>
+            <option value="quantity">Lowest quantity</option>
+            <option value="recent">Recently updated</option>
+            <option value="usage">Most used</option>
+          </select>
+        </label>
+      </div>
     </div>
 
     {#if visibleItems.length === 0}
@@ -184,8 +210,13 @@
       <div class="pantry-grid">
         {#each visibleItems as item (item.id)}
           {@const status = stockStatus(item)}
-          <article class="pantry-card status-{status}">
-            <button type="button" class="item-main" on:click={() => onOpenItem(item.id)}>
+          {@const isPicked = selectedIds.has(item.id)}
+          <article class="pantry-card status-{status}" class:picked={pickMode && isPicked}>
+            <button
+              type="button"
+              class="item-main"
+              on:click={() => (pickMode ? shoppingList.toggle(item.id) : onOpenItem(item.id))}
+            >
               <ItemImage image={item.image} name={item.name} />
               <div class="item-text">
                 <strong class="item-name">{item.name}</strong>
@@ -199,15 +230,29 @@
                 </div>
               </div>
             </button>
-            <div class="card-controls">
-              <button type="button" class="qty-btn minus" aria-label="Use one {item.name}" disabled={item.quantity === 0} on:click={(e) => quickAdjust(item, -1, e)}>
-                <Icon name="minus" size={17} strokeWidth={2.4} />
-              </button>
-              <span class="qty-value" class:zero={item.quantity === 0} aria-label="{item.quantity} in stock">{item.quantity}</span>
-              <button type="button" class="qty-btn plus" aria-label="Add one {item.name}" on:click={(e) => quickAdjust(item, 1, e)}>
-                <Icon name="plus" size={17} strokeWidth={2.4} />
-              </button>
-            </div>
+            {#if pickMode}
+              <label class="pick-controls" class:checked={isPicked}>
+                <span class="qty-value" class:zero={item.quantity === 0}>{item.quantity}</span>
+                <input
+                  type="checkbox"
+                  class="pick-input"
+                  checked={isPicked}
+                  aria-label="Put {item.name} on shopping list"
+                  on:change={() => shoppingList.toggle(item.id)}
+                />
+                <span class="pick-box" aria-hidden="true"><Icon name="check" size={19} strokeWidth={3} /></span>
+              </label>
+            {:else}
+              <div class="card-controls">
+                <button type="button" class="qty-btn minus" aria-label="Use one {item.name}" disabled={item.quantity === 0} on:click={(e) => quickAdjust(item, -1, e)}>
+                  <Icon name="minus" size={17} strokeWidth={2.4} />
+                </button>
+                <span class="qty-value" class:zero={item.quantity === 0} aria-label="{item.quantity} in stock">{item.quantity}</span>
+                <button type="button" class="qty-btn plus" aria-label="Add one {item.name}" on:click={(e) => quickAdjust(item, 1, e)}>
+                  <Icon name="plus" size={17} strokeWidth={2.4} />
+                </button>
+              </div>
+            {/if}
           </article>
         {/each}
       </div>
@@ -215,8 +260,26 @@
   {/if}
 </div>
 
+{#if pickMode}
+  <div class="pick-bar-wrap">
+    <div class="pick-bar" role="region" aria-label="Pick shopping list items">
+      <span class="pick-count"><strong>{listCount}</strong> {listCount === 1 ? 'item' : 'items'} selected</span>
+      <div class="pick-bar-actions">
+        <button type="button" class="secondary-btn" on:click={() => (pickMode = false)}>Done</button>
+        <button type="button" class="primary-btn" on:click={() => { pickMode = false; showShoppingList = true; }}>
+          <Icon name="cart" size={18} /> View list
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if showShoppingList}
-  <ShoppingListSheet onClose={() => (showShoppingList = false)} onScanAdd={() => { showShoppingList = false; onStartScan('add'); }} />
+  <ShoppingListSheet
+    onClose={() => (showShoppingList = false)}
+    onScanAdd={() => { showShoppingList = false; onStartScan('add'); }}
+    onPickItems={() => { showShoppingList = false; pickMode = true; }}
+  />
 {/if}
 
 {#if showQueueReview}
@@ -278,7 +341,25 @@
   .filter-chip.active { background: var(--petrol); color: #fff; box-shadow: none; }
   .filter-chip.active span { color: rgba(255,255,255,0.88); }
   .filter-chip .badge-warn { background: var(--amber-strong-bg); color: var(--amber-strong-ink); border-radius: 99px; padding: 1px 7px; font-weight: 800; }
-  .results-bar { display: flex; justify-content: space-between; align-items: center; margin: 2px 2px 8px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+  .results-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 2px 2px 8px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+  .results-right { display: flex; align-items: center; gap: 10px; }
+  .pick-toggle-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 38px; padding: 6px 12px; border: 0; border-radius: 999px; background: #fff; color: var(--petrol); font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.06); white-space: nowrap; }
+  .pick-toggle-btn.active { background: var(--petrol); color: #fff; }
+  .pick-banner { display: flex; align-items: center; gap: 8px; background: var(--ice-soft); color: var(--petrol); border-radius: 13px; padding: 10px 13px; margin: 2px 0 8px; font-size: 0.82rem; font-weight: 650; line-height: 1.35; }
+  .pick-banner > :global(svg) { flex-shrink: 0; }
+  .pantry-card.picked { box-shadow: 0 0 0 2px rgba(27, 79, 114, 0.3), 0 2px 8px rgba(27, 79, 114, 0.06); }
+  .pick-controls { position: relative; display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 46px; min-width: 86px; padding: 3px 9px 3px 10px; border-radius: 13px; background: #f0f6f9; cursor: pointer; flex-shrink: 0; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  .pick-controls.checked { background: var(--ice); }
+  .pick-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; appearance: none; -webkit-appearance: none; }
+  .pick-box { width: 30px; height: 30px; border-radius: 9px; background: #fff; color: transparent; display: grid; place-items: center; box-shadow: inset 0 0 0 2px #9fb9c8; transition: background 120ms ease, box-shadow 120ms ease, color 120ms ease; pointer-events: none; }
+  .pick-controls.checked .pick-box { background: var(--petrol); color: #fff; box-shadow: none; }
+  .pick-input:focus-visible ~ .pick-box { outline: 2px solid var(--petrol); outline-offset: 2px; }
+  .pick-bar-wrap { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); box-shadow: 0 -8px 26px rgba(27, 79, 114, 0.1); padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .pick-bar { width: min(100%, 980px); margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pick-count { font-size: 0.88rem; color: var(--ink-soft); font-weight: 600; white-space: nowrap; }
+  .pick-count strong { font-size: 1.1rem; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .pick-bar-actions { display: flex; align-items: center; gap: 8px; }
+  .pick-bar-actions .secondary-btn, .pick-bar-actions .primary-btn { min-height: 48px; padding: 10px 16px; white-space: nowrap; }
   .sort-select select { border: 0; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 700; font-size: 1rem; padding: 4px 2px; cursor: pointer; outline: none; }
 
   .pantry-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
@@ -317,6 +398,8 @@
 
   @media (min-width: 960px) {
     .pantry-page { padding-bottom: 60px; }
+    .pantry-page.picking { padding-bottom: 110px; }
+    .pick-bar-wrap { left: 248px; }
     .pantry-sticky { margin: 0 -40px 8px; padding: 0 40px 8px; }
     .pantry-sticky .sticky-page-header { min-height: 76px; padding: 16px 0 12px; }
     .pantry-sticky .filter-scroll { margin: 0 -40px; padding-left: 40px; padding-right: 40px; }

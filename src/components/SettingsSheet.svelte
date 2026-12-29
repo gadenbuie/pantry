@@ -1,6 +1,7 @@
 <script lang="ts">
   import { pantry, sanitizeData } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
+  import { shoppingList } from '../lib/shoppingList';
   import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -51,7 +52,8 @@
   function clearAll() {
     pantry.replaceData({ version: 1, items: [], movements: [] });
     scanQueue.clear();
-    toasts.push({ text: 'Pantry and scan queue cleared' });
+    shoppingList.clear();
+    toasts.push({ text: 'Pantry, scan queue, and shopping list cleared' });
     onClose();
   }
 </script>

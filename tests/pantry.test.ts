@@ -10,6 +10,8 @@ test('dev and production storage namespaces never overlap', () => {
   assert.notEqual(dev.data, prod.data);
   assert.notEqual(dev.lookup, prod.lookup);
   assert.notEqual(dev.scanQueue, prod.scanQueue);
+  assert.notEqual(dev.shoppingList, prod.shoppingList);
+  assert.match(dev.shoppingList, /pantry-dev-shopping-list/);
   assert.match(dev.scanQueue, /^pantry-dev-scan-queue/);
   assert.match(dev.data, /pantry-dev/);
   assert.match(prod.data, /pantry-prod/);
@@ -79,12 +81,15 @@ test('usage ignores undone, undo, and old movements and estimates run-out', () =
   assert.equal(stats.estimatedDaysLeft, 14);
 });
 
-test('shopping list puts out-of-stock items first and includes stock counts', () => {
+test('shopping list text formats only the selected items passed to it, out first with stock notes', () => {
   const text = shoppingListText([
-    item({ id: 'a', name: 'Oats', quantity: 1 }),
-    item({ id: 'b', name: 'Flour', size: '2 lb', quantity: 0 })
+    item({ id: 'a', name: 'Oats', quantity: 4 }),
+    item({ id: 'b', name: 'Flour', size: '2 lb', quantity: 0 }),
+    item({ id: 'c', name: 'Beans', quantity: 1, lowThreshold: 1 })
   ]);
   assert.match(text, /Grocery list/);
   assert.ok(text.indexOf('Flour') < text.indexOf('Oats'));
-  assert.match(text, /OUT/);
+  assert.match(text, /Flour · 2 lb \(OUT\)/);
+  assert.match(text, /Oats \(have 4\)/);
+  assert.match(text, /Beans \(1 left\)/);
 });

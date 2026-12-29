@@ -115,17 +115,15 @@ export function formatRelativeTime(timestamp: number, now = Date.now()): string 
 }
 
 export function shoppingListText(items: PantryItem[]): string {
-  const needed = items
-    .filter((item) => stockStatus(item) !== 'ok')
-    .sort((a, b) => {
-      const sa = stockStatus(a) === 'out' ? 0 : 1;
-      const sb = stockStatus(b) === 'out' ? 0 : 1;
-      return sa - sb || a.name.localeCompare(b.name);
-    });
-  if (!needed.length) return 'Nothing needs restocking right now.';
-  const lines = needed.map((item) => {
+  const sorted = [...items].sort((a, b) => {
+    const rank = (item: PantryItem) => (stockStatus(item) === 'out' ? 0 : stockStatus(item) === 'low' ? 1 : 2);
+    return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+  if (!sorted.length) return 'Your grocery list is empty.';
+  const lines = sorted.map((item) => {
     const label = [item.name, item.size].filter(Boolean).join(' · ');
-    const note = stockStatus(item) === 'out' ? 'OUT' : `${item.quantity} left`;
+    const status = stockStatus(item);
+    const note = status === 'out' ? 'OUT' : status === 'low' ? `${item.quantity} left` : `have ${item.quantity}`;
     return `- ${label} (${note})`;
   });
   return `Grocery list\n${lines.join('\n')}`;

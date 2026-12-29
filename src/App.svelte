@@ -16,6 +16,7 @@
   let scanMode: ScanMode | null = null;
   let selectedItemId: string | null = null;
   let settingsOpen = false;
+  let pickingShopping = false;
   let manualAdd: { open: boolean; name: string } = { open: false, name: '' };
   let manualKey = 0;
 
@@ -91,6 +92,7 @@
         onOpenItem={(id) => (selectedItemId = id)}
         onOpenSettings={() => (settingsOpen = true)}
         onLoadDemo={loadDemo}
+        bind:pickMode={pickingShopping}
       />
     {:else}
       <InsightsView
@@ -100,7 +102,7 @@
     {/if}
   </main>
 
-  {#if view === 'pantry'}
+  {#if view === 'pantry' && !pickingShopping}
     <div class="scan-dock" role="group" aria-label="Scan barcode">
       <button type="button" class="dock-btn dock-add" aria-label={$scanQueue.items.length > 0 ? `Put away — ${$scanQueue.items.length} queued products to review` : 'Put away — scan items to add'} on:click={() => startScan('add')}>
         {#if $scanQueue.items.length > 0}<span class="dock-queue-badge">{$scanQueue.items.length}</span>{/if}
@@ -142,6 +144,7 @@
     onClose={() => (settingsOpen = false)}
     onOpenInsights={() => {
       settingsOpen = false;
+      pickingShopping = false;
       view = 'insights';
       window.scrollTo({ top: 0 });
     }}
