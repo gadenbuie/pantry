@@ -1,6 +1,7 @@
 <script lang="ts">
   import { activePantry } from '../lib/store';
   import { formatQuantity, formatRelativeTime, stockStatus } from '../lib/pantry';
+  import { toasts } from '../lib/toast';
   import type { PantryItem, Movement } from '../lib/types';
   import Icon from '../components/Icon.svelte';
 
@@ -58,6 +59,16 @@
 
   function clockTime(timestamp: number) {
     return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(timestamp);
+  }
+
+  async function undoMovement(movementId: string) {
+    try {
+      if (await activePantry.undoMovement(movementId)) {
+        toasts.push({ text: 'Change undone' }, 2000);
+      }
+    } catch {
+      toasts.push({ text: 'Could not undo that change' }, 2600);
+    }
   }
 </script>
 
@@ -145,7 +156,7 @@
                     <span>{entry.undone ? 'Undone' : entry.delta > 0 ? 'Added' : entry.source === 'undo' ? 'Undone adjustment' : 'Used'} · {entry.quantityAfter} left · {clockTime(entry.timestamp)}</span>
                   </div>
                   {#if !entry.undone && !entry.undoOf}
-                    <button type="button" class="row-undo" aria-label="Undo change to {entry.itemName}" on:click={() => void activePantry.undoMovement(entry.id)}>
+                    <button type="button" class="row-undo" aria-label="Undo change to {entry.itemName}" on:click={() => void undoMovement(entry.id)}>
                       <Icon name="undo" size={15} />
                     </button>
                   {/if}

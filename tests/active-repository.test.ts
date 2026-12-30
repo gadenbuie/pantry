@@ -1,5 +1,6 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { get } from 'svelte/store';
 import {
   activeRepository,
@@ -686,4 +687,100 @@ test('Space changes reset the active view and disconnect from the Space without 
   assert.equal(revoked, true);
   assert.equal(active.getStatus().mode, 'local-only');
   assert.equal(active.getData().items[0].name, 'Coffee');
+});
+
+test('active pantry facade rejects adjust/undo failures while preserving no-op results', async () => {
+  class FailableStore extends InMemoryKeyValueStore {
+    failReads = false;
+    override async listKeys(prefix: string): Promise<string[]> {
+      if (this.failReads) throw new Error('IndexedDB unavailable');
+      return super.listKeys(prefix);
+    }
+  }
+  const store = new FailableStore();
+  const harness = makeHarness({ store });
+  const { active } = harness;
+  const pantryFacade = createActivePantryFacade(active);
+
+  // Local ok(null) / ok(false) stay no-op results; not-found failures reject.
+  const local = await pantryFacade.createItem({ name: 'Coffee', barcode: COFFEE_BARCODE }, 0);
+  assert.equal(await pantryFacade.adjustItem(local.item.id, -1), null);
+  assert.equal(await pantryFacade.undoMovement('missing-movement'), false);
+  await assert.rejects(
+    () => pantryFacade.adjustItem('missing-item', 1),
+    /Pantry item not found/
+  );
+
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  const shared = await pantryFacade.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 2, 'scan');
+  const movement = await pantryFacade.adjustItem(shared.item.id, -1, 'scan');
+  assert.ok(movement, 'shared adjustment succeeds before storage fails');
+  assert.equal(pantryFacade.findByBarcode(OATS_BARCODE)?.quantity, 1);
+
+  store.failReads = true;
+  await assert.rejects(
+    () => pantryFacade.adjustItem(shared.item.id, -1, 'scan'),
+    /Could not adjust shared pantry item/
+  );
+  await assert.rejects(
+    () => pantryFacade.undoMovement(movement.id),
+    /Could not undo shared movement/
+  );
+  assert.equal(
+    pantryFacade.findByBarcode(OATS_BARCODE)?.quantity,
+    1,
+    'failed shared adjustment does not report success or change the view'
+  );
+});
+
+test('adjust and undo write failures surface visible UI error states', () => {
+  const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
+  const adjust = read('components/AdjustSheet.svelte');
+  assert.match(adjust, /let saveError = ''/);
+  assert.match(adjust, /catch \{\s*saveError = 'Could not save that change\. Please try again\.'/);
+  assert.match(adjust, /catch \{\s*saveError = 'Could not save this item\. Please try again\.'/);
+  assert.equal(
+    (adjust.match(/\{#if saveError\}[\s\S]*?role="alert"/g) ?? []).length,
+    2,
+    'adjust error renders in both existing-item and unknown-item branches'
+  );
+  assert.match(
+    adjust,
+    /<div class="product-summary">[\s\S]*?\{#if saveError\}[\s\S]*?\{#if localMode !== 'check'\}/
+  );
+  assert.match(
+    adjust,
+    /<div class="unknown-banner">[\s\S]*?\{#if saveError\}[\s\S]*?\{#if !isManual\}/
+  );
+  assert.match(
+    adjust,
+    /const created = await activePantry\.createItem\([\s\S]*?if \(untrackedUse\) \{\s*const used = await activePantry\.adjustItem\(created\.item\.id, -1, 'scan'\);[\s\S]*?\} catch \{\s*saveError = 'Could not save this item/
+  );
+
+  const pantryView = read('views/PantryView.svelte');
+  assert.match(
+    pantryView,
+    /async function quickAdjust[\s\S]*?await activePantry\.adjustItem\([\s\S]*?\} catch \{\s*toasts\.push\(\{ text: 'Could not update that item' \}, 2600\);/
+  );
+
+  const toastHost = read('components/ToastHost.svelte');
+  assert.match(
+    toastHost,
+    /await activePantry\.undoMovement\(movementId\)[\s\S]*?\} catch \{\s*toasts\.push\(\{ text: 'Could not undo that change' \}, 2600\);/
+  );
+
+  const itemSheet = read('components/ItemSheet.svelte');
+  assert.match(
+    itemSheet,
+    /async function undo\(movementId: string\)[\s\S]*?await activePantry\.undoMovement\(movementId\)[\s\S]*?\} catch \{\s*toasts\.push\(\{ text: 'Could not undo that change' \}, 2600\);/
+  );
+  assert.doesNotMatch(itemSheet, /void activePantry\.undoMovement/);
+
+  const insights = read('views/InsightsView.svelte');
+  assert.match(insights, /import \{ toasts \} from '\.\.\/lib\/toast'/);
+  assert.match(
+    insights,
+    /async function undoMovement\(movementId: string\)[\s\S]*?await activePantry\.undoMovement\(movementId\)[\s\S]*?\} catch \{\s*toasts\.push\(\{ text: 'Could not undo that change' \}, 2600\);/
+  );
+  assert.doesNotMatch(insights, /void activePantry\.undoMovement/);
 });

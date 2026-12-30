@@ -50,6 +50,16 @@
     }
   }
 
+  async function undo(movementId: string) {
+    try {
+      if (await activePantry.undoMovement(movementId)) {
+        toasts.push({ text: 'Change undone' }, 2000);
+      }
+    } catch {
+      toasts.push({ text: 'Could not undo that change' }, 2600);
+    }
+  }
+
   async function saveEdits() {
     if (!item || !name.trim()) return;
     const duplicate = barcode.trim()
@@ -163,7 +173,7 @@
                 <span>{formatRelativeTime(entry.timestamp)} · {entry.quantityAfter} left</span>
               </div>
               {#if !entry.undone && !entry.undoOf}
-                <button type="button" class="undo-btn" on:click={() => void activePantry.undoMovement(entry.id)}>Undo</button>
+                <button type="button" class="undo-btn" on:click={() => void undo(entry.id)}>Undo</button>
               {/if}
             </li>
           {/each}

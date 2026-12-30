@@ -73,16 +73,20 @@
 
   async function quickAdjust(item: PantryItem, delta: number, event: MouseEvent) {
     event.stopPropagation();
-    const movement = await activePantry.adjustItem(item.id, delta, 'manual');
-    if (movement) {
-      toasts.push(
-        {
-          text: `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
-          detail: `${movement.quantityAfter} in pantry`,
-          undoMovementId: movement.id
-        },
-        3000
-      );
+    try {
+      const movement = await activePantry.adjustItem(item.id, delta, 'manual');
+      if (movement) {
+        toasts.push(
+          {
+            text: `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
+            detail: `${movement.quantityAfter} in pantry`,
+            undoMovementId: movement.id
+          },
+          3000
+        );
+      }
+    } catch {
+      toasts.push({ text: 'Could not update that item' }, 2600);
     }
   }
 

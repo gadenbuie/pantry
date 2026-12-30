@@ -25,6 +25,7 @@
   let lowThreshold = 0;
   let manualBarcode = barcode;
   let nameError = '';
+  let saveError = '';
   let shelfRemaining = 0;
   let lastProduct: ProductInfo | null = null;
 
@@ -69,6 +70,7 @@
     }
     const delta = mode === 'add' ? count : -Math.min(count, item.quantity);
     if (delta === 0) return;
+    saveError = '';
     try {
       const movement = await activePantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
       if (!movement) return;
@@ -79,7 +81,7 @@
         movement.id
       );
     } catch {
-      nameError = 'Could not save that change. Please try again.';
+      saveError = 'Could not save that change. Please try again.';
     }
   }
 
@@ -89,6 +91,7 @@
       document.getElementById('confirm-item-name')?.focus();
       return;
     }
+    saveError = '';
     const untrackedUse = localMode === 'use' && !isManual;
     const remaining = Math.min(999, Math.max(0, Math.round(Number(shelfRemaining) || 0)));
     const initialQuantity = untrackedUse ? remaining + 1 : Math.max(1, count || 1);
@@ -122,13 +125,14 @@
         created.movement?.id
       );
     } catch {
-      nameError = 'Could not save this item. Please try again.';
+      saveError = 'Could not save this item. Please try again.';
     }
   }
 
   async function quickCheck(delta: number) {
     if (!item) return;
     if (item.quantity === 0 && delta < 0) return;
+    saveError = '';
     try {
       const movement = await activePantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
       if (movement) {
@@ -139,7 +143,7 @@
         );
       }
     } catch {
-      nameError = 'Could not save that change. Please try again.';
+      saveError = 'Could not save that change. Please try again.';
     }
   }
 </script>
@@ -162,6 +166,10 @@
         </div>
       </div>
     </div>
+
+    {#if saveError}
+      <p class="save-error" role="alert">{saveError}</p>
+    {/if}
 
     {#if localMode !== 'check'}
       <div class="mode-switch" aria-label="Adjustment type">
@@ -254,6 +262,10 @@
         {/if}
       </div>
     </div>
+
+    {#if saveError}
+      <p class="save-error" role="alert">{saveError}</p>
+    {/if}
 
     {#if !isManual}
       <div class="mode-switch" aria-label="Adjustment type">
@@ -501,6 +513,7 @@
   .field input:focus { outline: 2px solid var(--green); background: #fff; }
   .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .error-text { color: var(--danger); font-size: 0.8rem; }
+  .save-error { margin: 0 0 14px; padding: 10px 12px; border-radius: 12px; background: #fff2ef; color: var(--danger); font-size: 0.86rem; font-weight: 650; line-height: 1.4; }
   .threshold-field { margin-top: 2px; }
   .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #eef4f8; border: 0; border-radius: 13px; padding: 6px 8px 6px 13px; }
   .muted-note { font-size: 0.82rem; color: var(--muted); }

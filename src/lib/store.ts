@@ -92,11 +92,6 @@ export const pantry = createPantryFacade(localPantryRepository);
  * one store contract; local mode still resolves immediately from localStorage.
  */
 export function createActivePantryFacade(repository: ActivePantryRepository) {
-  async function valueOr<T>(result: Awaitable<RepositoryResult<T>>, fallback: T): Promise<T> {
-    const settled = await result;
-    return settled.ok ? settled.value : fallback;
-  }
-
   async function unwrap<T>(result: Awaitable<RepositoryResult<T>>): Promise<T> {
     const settled = await result;
     if (!settled.ok) throw new Error(settled.error.message);
@@ -115,7 +110,7 @@ export function createActivePantryFacade(repository: ActivePantryRepository) {
       requestedDelta: number,
       source: MovementSource = 'manual'
     ): Promise<Movement | null> {
-      return valueOr(repository.adjustItem(id, requestedDelta, source), null);
+      return unwrap(repository.adjustItem(id, requestedDelta, source));
     },
 
     createItem(
@@ -142,7 +137,7 @@ export function createActivePantryFacade(repository: ActivePantryRepository) {
     },
 
     undoMovement(movementId: string): Promise<boolean> {
-      return valueOr(repository.undoMovement(movementId), false);
+      return unwrap(repository.undoMovement(movementId));
     },
 
     async replaceData(next: PantryData): Promise<void> {
