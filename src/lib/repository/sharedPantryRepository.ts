@@ -1357,6 +1357,42 @@ export function createSharedPantryRepository(
           const missing: PendingOp[] = [];
           for (const op of plan.ops) {
             const existingEntry = putEntries.find((entry) => seedOpMatchesEntry(op, entry));
+            if (op.collection === PANTRY_RECORD_COLLECTIONS.item) {
+              const wire = op.record as WireItemRecord;
+              const plannedUpdatedAt = wire.updatedAt;
+              if (typeof plannedUpdatedAt === 'number' && Number.isFinite(plannedUpdatedAt)) {
+                const newerInCache = records.metadata.some(
+                  (record) =>
+                    record.authorDid === scope.accountDid &&
+                    record.recordKey === wire.itemKey &&
+                    record.itemKey === wire.itemKey &&
+                    record.updatedAt > plannedUpdatedAt
+                );
+                const supersedingEntries = putEntries.filter((entry) => {
+                  if (
+                    entry.collection !== PANTRY_RECORD_COLLECTIONS.item ||
+                    entry.recordKey !== wire.itemKey
+                  ) {
+                    return false;
+                  }
+                  const record = entry.record as WireItemRecord;
+                  return (
+                    record.itemKey === wire.itemKey &&
+                    typeof record.updatedAt === 'number' &&
+                    Number.isFinite(record.updatedAt) &&
+                    record.updatedAt > plannedUpdatedAt
+                  );
+                });
+                // A planned metadata op superseded by a strictly newer authored
+                // metadata record is satisfied: never re-enqueue or replay stale
+                // metadata over a newer edit, but still replay the superseding
+                // outbox entries so a missing cache record is repaired.
+                if (newerInCache || supersedingEntries.length) {
+                  entries.push(...supersedingEntries);
+                  continue;
+                }
+              }
+            }
             if (existingEntry) {
               entries.push(existingEntry);
               continue;
@@ -1368,7 +1404,7 @@ export function createSharedPantryRepository(
             const newEntries = await enqueueOps(missing);
             entries.push(...newEntries);
           }
-          if (entries.length) await writeCachedEntries(entries);
+          if (entries.length) await writeCachedEntries(entries, true);
           await refreshCoreStrict();
           await saveSeedState({
             version: SEED_STATE_VERSION,

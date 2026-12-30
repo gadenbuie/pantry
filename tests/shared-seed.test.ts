@@ -144,6 +144,40 @@ function restoreGlobals() {
   else (globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage;
 }
 
+class FailingStore implements KeyValueStore {
+  private readonly inner = new InMemoryKeyValueStore();
+  private puts = 0;
+  private readonly shouldFail: (key: string, putIndex: number) => boolean;
+
+  constructor(shouldFail: (key: string, putIndex: number) => boolean) {
+    this.shouldFail = shouldFail;
+  }
+
+  get(key: string) {
+    return this.inner.get(key);
+  }
+
+  put(key: string, value: string) {
+    this.puts += 1;
+    if (this.shouldFail(key, this.puts)) {
+      return Promise.reject(new Error(`simulated write failure for ${key}`));
+    }
+    return this.inner.put(key, value);
+  }
+
+  delete(key: string) {
+    return this.inner.delete(key);
+  }
+
+  listKeys(prefix: string) {
+    return this.inner.listKeys(prefix);
+  }
+
+  clearPrefix(prefix: string) {
+    return this.inner.clearPrefix(prefix);
+  }
+}
+
 afterEach(() => {
   restoreGlobals();
 });
@@ -586,6 +620,163 @@ test('seedSharedPantry is idempotent for the same operation id across calls and 
   assert.equal(secondOperation.applied, true);
   const viewAfterSecond = await freshRepo.loadView();
   assert.equal(viewAfterSecond.data.items.find((item) => item.id === OATS_KEY)?.quantity, 4);
+});
+
+test('seed retry after an interrupted commit does not restore stale metadata over a newer edit', async () => {
+  let now = 20_000;
+  const operationId = 'op-seed-edit-retry';
+  const markerKey = seedOperationKey(prodAlice, operationId);
+  let markerPuts = 0;
+  let failCommittedMarker = true;
+  const store = new FailingStore((key) => {
+    if (key !== markerKey) return false;
+    markerPuts += 1;
+    return failCommittedMarker && markerPuts === 2;
+  });
+  const repo = makeRepo(store, { now: () => now });
+  const source = localData([
+    localItem({ barcode: OATS_BARCODE, name: 'Oats', lowThreshold: 1, quantity: 3 })
+  ]);
+
+  const interrupted = await seedSharedPantry(repo, source, {
+    mode: 'seed',
+    operationId,
+    now: () => now,
+    random: fixedRandom(4)
+  });
+  assert.equal(interrupted.ok, false);
+  if (!interrupted.ok) assert.equal(interrupted.error.code, 'storage');
+
+  const outbox = new Outbox({ store, now: () => now, random: fixedRandom(2) });
+  const stranded = putEntries(await outboxEntries(store, prodAlice, () => now));
+  assert.equal(stranded.length, 2, 'planned metadata and movement were enqueued before failure');
+  const staleMetadata = stranded.find((entry) => entry.collection === PANTRY_ITEM_NSID)!;
+  assert.equal((staleMetadata.record as WireItemRecord).updatedAt, 20_000);
+  await outbox.ack(prodAlice, staleMetadata.id);
+
+  now = 30_000;
+  unwrap(await repo.updateItem(OATS_KEY, { name: 'Oats Renamed' }));
+  const editEntry = putEntries(await outboxEntries(store, prodAlice, () => now)).find(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).updatedAt === 30_000
+  )!;
+  assert.equal((editEntry.record as WireItemRecord).nameEdited, true);
+
+  failCommittedMarker = false;
+  now = 40_000;
+  const retry = unwrap(
+    await seedSharedPantry(repo, source, {
+      mode: 'seed',
+      operationId,
+      now: () => now,
+      random: fixedRandom(4)
+    })
+  );
+  assert.equal(retry.applied, true);
+  assert.equal(retry.alreadyApplied, false);
+
+  const finalEntries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  const oatsMetadataEntries = finalEntries.filter(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).itemKey === OATS_KEY
+  );
+  assert.deepEqual(
+    oatsMetadataEntries.map((entry) => (entry.record as WireItemRecord).updatedAt),
+    [30_000],
+    'stale planned metadata is not re-enqueued over the newer edit'
+  );
+  assert.equal(
+    finalEntries.filter(
+      (entry) =>
+        entry.collection === PANTRY_MOVEMENT_NSID &&
+        (entry.record as WireMovementRecord).batchId === operationId
+    ).length,
+    1,
+    'the opening movement still completes once'
+  );
+
+  const cachedOats = (await cachedRecords(store, prodAlice)).filter(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      entry.authorDid === ALICE &&
+      entry.recordKey === OATS_KEY
+  );
+  assert.equal(cachedOats.length, 1);
+  assert.equal((cachedOats[0].record as WireItemRecord).name, 'Oats Renamed');
+  assert.equal((cachedOats[0].record as WireItemRecord).updatedAt, 30_000);
+
+  const view = await repo.loadView();
+  const oats = view.data.items.find((item) => item.id === OATS_KEY)!;
+  assert.equal(oats.name, 'Oats Renamed');
+  assert.equal(oats.quantity, 3);
+  assert.equal(JSON.parse((await store.get(markerKey))!).status, 'committed');
+});
+
+test('seed retry replays newer outbox metadata into cache instead of stale planned metadata', async () => {
+  let now = 20_000;
+  const operationId = 'op-seed-cache-repair';
+  const markerKey = seedOperationKey(prodAlice, operationId);
+  const itemCacheKey = cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY);
+  let markerPuts = 0;
+  let failEditCacheWrite = false;
+  const store = new FailingStore((key) => {
+    if (key === markerKey) {
+      markerPuts += 1;
+      return markerPuts === 2;
+    }
+    return failEditCacheWrite && key === itemCacheKey;
+  });
+  const repo = makeRepo(store, { now: () => now });
+  const source = localData([
+    localItem({ barcode: OATS_BARCODE, name: 'Oats', quantity: 2 })
+  ]);
+
+  const interrupted = await seedSharedPantry(repo, source, {
+    mode: 'seed',
+    operationId,
+    now: () => now,
+    random: fixedRandom(4)
+  });
+  assert.equal(interrupted.ok, false);
+
+  now = 30_000;
+  failEditCacheWrite = true;
+  const edit = await repo.updateItem(OATS_KEY, { name: 'Oats Renamed' });
+  assert.equal(edit.ok, false, 'cache write fails but the newer edit stays durable in the outbox');
+  failEditCacheWrite = false;
+  const cachedAfterEdit = (await cachedRecords(store, prodAlice)).find(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      entry.authorDid === ALICE &&
+      entry.recordKey === OATS_KEY
+  )!;
+  assert.equal((cachedAfterEdit.record as WireItemRecord).updatedAt, 20_000);
+
+  now = 40_000;
+  const retry = unwrap(
+    await seedSharedPantry(repo, source, {
+      mode: 'seed',
+      operationId,
+      now: () => now,
+      random: fixedRandom(4)
+    })
+  );
+  assert.equal(retry.applied, true);
+
+  const cachedAfterRetry = (await cachedRecords(store, prodAlice)).find(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      entry.authorDid === ALICE &&
+      entry.recordKey === OATS_KEY
+  )!;
+  assert.equal((cachedAfterRetry.record as WireItemRecord).name, 'Oats Renamed');
+  assert.equal((cachedAfterRetry.record as WireItemRecord).updatedAt, 30_000);
+  const view = await repo.loadView();
+  const oats = view.data.items.find((item) => item.id === OATS_KEY)!;
+  assert.equal(oats.name, 'Oats Renamed');
+  assert.equal(oats.quantity, 2);
 });
 
 test('parseSeedPlan rejects malformed seed plans and outbox keys stay scoped', async () => {
