@@ -168,6 +168,29 @@ export function isOutboxEntrySendable(
 }
 
 /**
+ * True when an outbox entry represents an unacknowledged permanent failure:
+ * a non-recoverable failed entry (including exhausted entries after the retry
+ * budget) or a non-recoverable final-attempt in-flight lease that expired after
+ * a crash. Recoverable failures remain retryable and are not counted here.
+ */
+export function isOutboxEntryFailed(
+  entry: Pick<
+    OutboxEntry,
+    'status' | 'attempts' | 'inFlightUntil' | 'exhausted' | 'recoverable'
+  >,
+  now = Date.now(),
+  maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS
+): boolean {
+  if (entry.recoverable === true) return false;
+  if (entry.exhausted === true) return true;
+  if (entry.status === 'failed') return true;
+  if (entry.attempts >= maxAttempts) {
+    return !(entry.status === 'in_flight' && (entry.inFlightUntil ?? 0) > now);
+  }
+  return false;
+}
+
+/**
  * Exponential backoff delay for the attempt that just failed (1-based),
  * capped at `maxDelayMs` so retries never grow without bound.
  */

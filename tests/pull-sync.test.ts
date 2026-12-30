@@ -874,7 +874,7 @@ test('own pending outbox writes are not overwritten, deleted, or duplicated by p
   );
 });
 
-test('recoverable failed outbox entries protect pull until recovery, while permanent exhausted entries do not pin', async () => {
+test('failed and permanently exhausted outbox entries protect pull until acknowledged or removed', async () => {
   const store = new InMemoryKeyValueStore();
   const now = 1_700_000_000_000;
   const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
@@ -928,7 +928,8 @@ test('recoverable failed outbox entries protect pull until recovery, while perma
   ]);
   const first = await pull(store, transport, { onRefold: () => repo.refresh() });
   assert.equal(first.status, 'ok');
-  assert.equal(first.protected, 1, 'only the recoverable failed entry protects its coordinate');
+  assert.equal(first.protected, 2, 'both failed entries protect their local coordinates');
+  assert.equal(first.upserted, 0);
   const oatsAfterFirst = parseCachedSpaceRecord(
     JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!)
   );
@@ -938,11 +939,11 @@ test('recoverable failed outbox entries protect pull until recovery, while perma
   );
   assert.equal(
     (cornAfterFirst?.record as WireItemRecord).name,
-    'Server Corn',
-    'permanently exhausted outbox entry does not pin pull protection'
+    'Local Corn',
+    'permanently exhausted outbox entry keeps local cached data protected'
   );
 
-  // After the recoverable write finally syncs and is acked, pull is no longer blocked.
+  // Acknowledging the recoverable write unblocks only its coordinate.
   await outbox.ack(prodAlice, oatsEntry.id);
   transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
     listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats 2', updatedAt: 2000 })),
@@ -959,13 +960,24 @@ test('recoverable failed outbox entries protect pull until recovery, while perma
   ]);
   const second = await pull(store, transport, { onRefold: () => repo.refresh() });
   assert.equal(second.status, 'ok');
-  assert.equal(second.protected, 0);
+  assert.equal(second.protected, 1, 'the exhausted entry still protects its coordinate');
   assert.equal(second.upserted, 1);
+  const viewAfterSecond = await repo.loadView();
+  assert.equal(viewAfterSecond.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats 2');
+  assert.equal(viewAfterSecond.data.items.find((item) => item.id === CORN_KEY)?.name, 'Local Corn');
+
+  // Removing/resolving the exhausted entry allows pull to reconcile its coordinate.
+  await outbox.ack(prodAlice, cornEntry.id);
+  const third = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(third.status, 'ok');
+  assert.equal(third.protected, 0);
+  assert.equal(third.upserted, 1);
   const view = await repo.loadView();
   assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats 2');
+  assert.equal(view.data.items.find((item) => item.id === CORN_KEY)?.name, 'Server Corn');
 });
 
-test('expired final-attempt in-flight outbox entry does not pin pull protection', async () => {
+test('expired final-attempt in-flight outbox entry protects pull until removed', async () => {
   const store = new InMemoryKeyValueStore();
   let now = Date.now() - 60_000;
   const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
@@ -1013,16 +1025,25 @@ test('expired final-attempt in-flight outbox entry does not pin pull protection'
   ]);
   const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
   assert.equal(summary.status, 'ok');
-  assert.equal(summary.protected, 0, 'expired final attempt does not protect its coordinate');
-  assert.equal(summary.upserted, 1);
+  assert.equal(summary.protected, 1, 'expired final attempt keeps local data protected');
+  assert.equal(summary.upserted, 0);
   const cached = parseCachedSpaceRecord(
     JSON.parse(
       (await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!
     )
   );
-  assert.equal((cached?.record as WireItemRecord).name, 'Server Oats');
+  assert.equal((cached?.record as WireItemRecord).name, 'Local Oats');
   const view = await repo.loadView();
-  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats');
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Local Oats');
+
+  // Removing the unresolved entry lets pull reconcile the coordinate.
+  await restarted.ack(prodAlice, entry.id);
+  const afterRemoval = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(afterRemoval.status, 'ok');
+  assert.equal(afterRemoval.protected, 0);
+  assert.equal(afterRemoval.upserted, 1);
+  const reconciled = await repo.loadView();
+  assert.equal(reconciled.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats');
 });
 
 test('pull only touches cache records in its own profile/account/Space scope', async () => {

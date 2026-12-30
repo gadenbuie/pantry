@@ -5,6 +5,7 @@
   import {
     clearSavedAuthDid,
     getAppLaunchAuth,
+    saveAuthDid,
     startAppLaunchAuth,
     type LaunchAuthHandle,
     type LaunchAuthState
@@ -56,11 +57,20 @@
     error: null,
     did: null
   };
+  let authStateApply: Promise<unknown> = Promise.resolve();
   let authService: AuthSessionService | null = null;
   let spaceService: SpaceService | null = null;
   let syncStatus: ActiveRepositoryStatus = activeRepository.getStatus();
   let appSyncTriggers: AppSyncTriggers | null = null;
   let syncSnapshot: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
+
+  function applyAuthState(state: LaunchAuthState): Promise<unknown> {
+    authStateApply = authStateApply
+      .catch(() => undefined)
+      .then(() => activeRepository.applyLaunchAuthState(state))
+      .catch(() => undefined);
+    return authStateApply;
+  }
 
   let syncService: HouseholdSyncService = activeRepository.createSyncService();
   const seedService = activeRepository.seedService;
@@ -104,12 +114,19 @@
     });
     const unsubscribeAuth = handle.subscribe((state) => {
       authState = state;
-      void activeRepository.applyLaunchAuthState(state);
+      void applyAuthState(state);
     });
     const unsubscribeStatus = activeRepository.status.subscribe((status) => {
       syncStatus = status;
     });
+    const handleOnline = () => {
+      if (authState.phase === 'failed' && authState.source === 'restore') {
+        void handle.retryRestore();
+      }
+    };
+    window.addEventListener('online', handleOnline);
     return () => {
+      window.removeEventListener('online', handleOnline);
       unsubscribeAuth();
       unsubscribeStatus();
       unsubscribeSnapshot();
@@ -199,12 +216,29 @@
     if (!service) throw new Error('Household sync is not ready on this device yet.');
     const result = await service.initialize();
     if (result.status === 'signed-in') {
-      await activeRepository.setSession({
-        did: result.session.did,
-        hasPantryScope: result.session.hasPantryScope
-      });
+      const source = result.source === 'callback' ? 'callback' : 'restore';
       if (!result.session.hasPantryScope) {
+        clearSavedAuthDid();
+        if (launchAuthHandle) {
+          launchAuthHandle.adoptSignedInSession(result.session, source);
+          await authStateApply;
+        } else {
+          await activeRepository.setSession({
+            did: result.session.did,
+            hasPantryScope: false
+          });
+        }
         throw new Error('Sign-in did not include the Pantry household Space permission.');
+      }
+      saveAuthDid(result.session.did);
+      if (launchAuthHandle) {
+        launchAuthHandle.adoptSignedInSession(result.session, source);
+        await authStateApply;
+      } else {
+        await activeRepository.setSession({
+          did: result.session.did,
+          hasPantryScope: true
+        });
       }
       return;
     }
@@ -245,6 +279,12 @@
       });
     } finally {
       clearSavedAuthDid();
+      if (launchAuthHandle) {
+        launchAuthHandle.clearSignedInSession();
+        await authStateApply;
+      } else {
+        authState = { phase: 'local-only', source: null, session: null, error: null, did: null };
+      }
     }
   }
 
@@ -291,7 +331,7 @@
       <div class="local-card">
         <span class="status-dot-green"></span>
         {#if syncSnapshot.mode === 'shared'}
-          {#if syncSnapshot.errorKind || syncSnapshot.error}
+          {#if syncSnapshot.errorKind || syncSnapshot.error || (syncSnapshot.failedOutboxCount ?? 0) > 0}
             <p><strong>Household sync issue</strong><br />Changes stay queued · Works offline</p>
           {:else}
             <p><strong>Household sync on</strong><br />Saved offline · {formatLastSync(syncSnapshot.lastSyncAt)}</p>
@@ -392,6 +432,7 @@
       view = 'insights';
       window.scrollTo({ top: 0 });
     }}
+    syncMode={syncStatus.mode}
     {syncService}
     onConnectSync={handleConnectSync}
     onRefreshSync={handleRefreshSync}

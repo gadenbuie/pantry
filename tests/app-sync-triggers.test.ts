@@ -27,7 +27,10 @@ import { InMemoryKeyValueStore } from '../src/lib/sync/keyValueStore.ts';
 import type { SyncScope } from '../src/lib/sync/namespaces.ts';
 import { Outbox } from '../src/lib/sync/outbox.ts';
 import type { TriggerReason } from '../src/lib/sync/triggers.ts';
-import type { HouseholdSyncSnapshot } from '../src/lib/sync/status.ts';
+import {
+  countFailedOutboxEntries,
+  type HouseholdSyncSnapshot
+} from '../src/lib/sync/status.ts';
 import type {
   AuthCallbackResult,
   AuthInitResult,
@@ -847,6 +850,63 @@ test('shared runtime wires real outbox flusher and pull engine through injected 
   assert.equal(transport.lastSignal?.aborted, true);
 });
 
+test('shared runtime reports permanent flush failures and keeps failing until resolved', async () => {
+  const store = new InMemoryKeyValueStore();
+  const outbox = new Outbox({ store, now: () => NOW, random: fixedRandom(5) });
+  const auth = new FakeAuth(ALICE);
+  const transport = new FakeSpaceTransport();
+  transport.putRecord = async () => {
+    throw new TransportError({
+      kind: 'permanent',
+      code: 'InvalidRecord',
+      retryable: false,
+      message: 'record rejected by schema'
+    });
+  };
+  const runtime = createSharedSyncRuntime({
+    scope: SCOPE_A,
+    repository: { refresh: () => {} },
+    store,
+    auth,
+    transport,
+    now: () => NOW,
+    random: fixedRandom(5)
+  });
+  const entry = await outbox.enqueue(SCOPE_A, {
+    operation: 'put',
+    collection: PANTRY_RECORD_COLLECTIONS.item,
+    recordKey: 'bc-4006381333931',
+    record: {
+      $type: PANTRY_RECORD_COLLECTIONS.item,
+      itemKey: 'bc-4006381333931',
+      name: 'Oats',
+      updatedAt: NOW
+    }
+  });
+
+  const isPermanentError = (error: unknown) =>
+    error instanceof AppSyncError &&
+    error.kind === 'unknown' &&
+    /couldn’t be saved to household sync/i.test(error.message);
+  await assert.rejects(async () => {
+    await runtime.flush('manual');
+  }, isPermanentError);
+  const failedEntry = await outbox.get(SCOPE_A, entry.id);
+  assert.equal(failedEntry?.status, 'failed');
+  assert.equal(failedEntry?.recoverable, undefined);
+  assert.equal(countFailedOutboxEntries(await outbox.list(SCOPE_A), NOW), 1);
+
+  // The failed entry is in backoff, so a later flush sends nothing new yet
+  // still surfaces the unacknowledged permanent failure instead of succeeding.
+  await assert.rejects(async () => {
+    await runtime.flush('manual');
+  }, isPermanentError);
+  await outbox.ack(SCOPE_A, entry.id);
+  const resolved = await runtime.flush('manual');
+  assert.deepEqual(resolved, { acked: 0, failed: 0, stopped: null });
+  runtime.dispose?.();
+});
+
 test('shared runtime maps auth pull failures and mismatched session to auth errors', async () => {
   const store = new InMemoryKeyValueStore();
   const transport = new FakeSpaceTransport(async () => {
@@ -1127,6 +1187,106 @@ test('successful flush acks outbox entries and refreshes pending count even when
   }
 });
 
+test('permanent/exhausted outbox failures surface in snapshot, block lastSyncAt, and resolve after removal', async () => {
+  const env = installFakeLocalStorage();
+  const store = new InMemoryKeyValueStore();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store,
+    storage: env.localStorage,
+    now: () => NOW,
+    random: fixedRandom(5),
+    setSharedBatchDetector: null
+  });
+  const setupOutbox = new Outbox({
+    store,
+    now: () => NOW,
+    random: fixedRandom(5),
+    maxAttempts: 1
+  });
+  const win = new FakeWindow();
+  try {
+    const entry = await setupOutbox.enqueue(SCOPE_A, {
+      operation: 'put',
+      collection: PANTRY_RECORD_COLLECTIONS.item,
+      recordKey: 'bc-4006381333931',
+      record: {
+        $type: PANTRY_RECORD_COLLECTIONS.item,
+        itemKey: 'bc-4006381333931',
+        name: 'Oats',
+        updatedAt: NOW
+      }
+    });
+    await setupOutbox.markInFlight(SCOPE_A, entry.id, NOW);
+    const exhausted = await setupOutbox.markFailed(SCOPE_A, entry.id, 'schema rejected', NOW);
+    assert.equal(exhausted.exhausted, true);
+
+    assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+    assert.equal(active.getStatus().pendingOutboxCount, 0);
+    assert.equal(active.getStatus().failedOutboxCount, 1);
+
+    const auth = new FakeAuth(ALICE);
+    const transport = new FakeSpaceTransport();
+    const triggers = createAppSyncTriggers({
+      repository: active,
+      createRuntime: ({ scope, repository }) =>
+        createSharedSyncRuntime({
+          scope,
+          repository: {
+            refresh: () => repository.refresh()
+          },
+          store: active.getSharedStore()!,
+          auth,
+          transport,
+          now: () => NOW,
+          random: fixedRandom(5),
+          pull: async () => ({
+            status: 'ok',
+            writers: [],
+            removedWriters: [],
+            fetched: 0,
+            upserted: 0,
+            unchanged: 0,
+            deleted: 0,
+            protected: 0,
+            skipped: [],
+            failures: [],
+            refreshed: false
+          })
+        }),
+      window: win,
+      document: win.document,
+      now: () => NOW
+    });
+    for (let i = 0; i < 200 && triggers.getSnapshot().errorKind === null; i += 1) {
+      await Promise.resolve();
+    }
+    const snapshot = triggers.getSnapshot();
+    assert.equal(snapshot.errorKind, 'unknown');
+    assert.match(snapshot.error ?? '', /couldn’t be saved to household sync/i);
+    assert.equal(snapshot.lastSyncAt, null, 'permanent failure does not advance lastSyncAt');
+    assert.equal(snapshot.pendingOutboxCount, 0);
+    assert.equal(snapshot.failedOutboxCount, 1);
+    assert.equal(active.getStatus().failedOutboxCount, 1);
+
+    await settle(40);
+    await new Outbox({ store }).ack(SCOPE_A, entry.id);
+    await triggers.refreshNow();
+    const resolved = triggers.getSnapshot();
+    assert.equal(resolved.errorKind, null);
+    assert.equal(resolved.error, null);
+    assert.equal(resolved.lastSyncAt, NOW);
+    assert.equal(resolved.failedOutboxCount, 0);
+    assert.equal(active.getStatus().failedOutboxCount, 0);
+    triggers.dispose();
+  } finally {
+    active.dispose();
+    env.restore();
+  }
+});
+
 test('App wires shared sync triggers, manual refresh, status, and keeps scanner untouched', () => {
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const module = readFileSync(
@@ -1157,6 +1317,22 @@ test('App wires shared sync triggers, manual refresh, status, and keeps scanner 
   assert.match(app, /appSyncTriggers\?\.dispose\(\);/);
   assert.match(app, /formatLastSync\(syncSnapshot\.lastSyncAt\)/);
   assert.match(app, /Household sync issue/);
+  assert.match(app, /window\.addEventListener\('online', handleOnline\)/);
+  assert.match(app, /window\.removeEventListener\('online', handleOnline\)/);
+  assert.match(app, /handle\.retryRestore\(\)/);
+  assert.match(app, /import \{[\s\S]*?saveAuthDid[\s\S]*?\} from '\.\/lib\/atproto\/init'/);
+  assert.match(
+    app,
+    /handleConnectSync[\s\S]*?if \(!result\.session\.hasPantryScope\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?saveAuthDid\(result\.session\.did\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?await authStateApply/,
+    'initialize-path sign-in persists the DID and updates launch auth state'
+  );
+  assert.match(
+    app,
+    /async function handleSignOut\(\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?launchAuthHandle\.clearSignedInSession\(\);[\s\S]*?await authStateApply/,
+    'sign-out clears launch auth state and waits for coordinator update'
+  );
+  assert.doesNotMatch(app, /void activeRepository\.applyLaunchAuthState/);
+  assert.match(app, /applyAuthState[\s\S]*?activeRepository\.applyLaunchAuthState\(state\)/);
   assert.match(app, /<ScannerView initialMode=\{scanMode\} onExit=\{\(\) => \(scanMode = null\)\} \/>/);
   assert.match(app, /\{#if scanMode\}/);
 

@@ -6,6 +6,7 @@ import type { SpaceAgentLike, SpaceTransport } from '../atproto/transport.ts';
 import { scanQueue } from '../scanQueue.ts';
 import type { SharedPantryView } from '../shared/view.ts';
 import {
+  countFailedOutboxEntries,
   countPendingOutboxEntries,
   type HouseholdSyncErrorKind,
   type HouseholdSyncMode,
@@ -59,8 +60,10 @@ export interface ActiveSession {
 export interface ActiveLaunchAuthStateLike {
   phase?: string;
   status?: string;
+  source?: string | null;
   session?: ActiveSession | null;
-  error?: { kind?: string; message?: string } | null;
+  error?: { kind?: string; code?: string; message?: string } | null;
+  did?: string | null;
 }
 
 /**
@@ -77,8 +80,11 @@ export interface ActiveRepositoryStatus extends HouseholdSyncSnapshot {
   busy: boolean;
   errorKind: HouseholdSyncErrorKind | null;
   error: string | null;
+  /** Launch-auth phase source behind the current error (`callback` or `restore`), if any. */
+  errorSource: string | null;
   lastSyncAt: number | null;
   pendingOutboxCount: number;
+  failedOutboxCount: number;
 }
 
 export interface ActivePantryRepository {
@@ -128,6 +134,7 @@ export interface ActivePantryRepository {
   setSignedOutFailure(error?: {
     kind?: HouseholdSyncErrorKind;
     message?: string;
+    source?: string | null;
   }): Promise<ActiveRepositoryStatus>;
   applyLaunchAuthState(state: ActiveLaunchAuthStateLike): Promise<ActiveRepositoryStatus>;
   setHouseholdSpace(spaceUri: string | null): Promise<ActiveRepositoryStatus>;
@@ -337,8 +344,10 @@ export function createActiveRepository(
   let signedOutFlag = false;
   let errorKind: HouseholdSyncErrorKind | null = null;
   let error: string | null = null;
+  let errorSource: string | null = null;
   let busy = false;
   let pendingOutboxCount = 0;
+  let failedOutboxCount = 0;
   let activeToken = 0;
 
   const initialData = localPantry.load();
@@ -353,12 +362,23 @@ export function createActiveRepository(
     busy: false,
     errorKind: null,
     error: null,
+    errorSource: null,
     lastSyncAt: null,
-    pendingOutboxCount: 0
+    pendingOutboxCount: 0,
+    failedOutboxCount: 0
   });
 
   let active: ActivePantryState = { kind: 'local' };
   let disposed = false;
+
+  function clearSavedAuthMarker(): void {
+    if (!storage) return;
+    try {
+      storage.removeItem(storageKeysForProfile(profile).authSession);
+    } catch {
+      // Storage failures never block the local-only fallback.
+    }
+  }
 
   function publishStatus(): void {
     if (active.kind === 'shared') {
@@ -370,8 +390,10 @@ export function createActiveRepository(
         busy,
         errorKind,
         error,
+        errorSource,
         lastSyncAt: null,
-        pendingOutboxCount
+        pendingOutboxCount,
+        failedOutboxCount
       });
       return;
     }
@@ -384,8 +406,10 @@ export function createActiveRepository(
       busy,
       errorKind,
       error,
+      errorSource,
       lastSyncAt: null,
-      pendingOutboxCount
+      pendingOutboxCount,
+      failedOutboxCount
     });
   }
 
@@ -407,6 +431,7 @@ export function createActiveRepository(
         return;
       }
       pendingOutboxCount = countPendingOutboxEntries(entries);
+      failedOutboxCount = countFailedOutboxEntries(entries);
       publishStatus();
     } catch {
       // Leave the last known count if the outbox cannot be read right now.
@@ -427,6 +452,7 @@ export function createActiveRepository(
     active = { kind: 'local' };
     busy = false;
     pendingOutboxCount = 0;
+    failedOutboxCount = 0;
     dataStore.set(localPantry.load());
     shoppingStore.set(localShopping.load());
     publishStatus();
@@ -435,12 +461,17 @@ export function createActiveRepository(
   function fallbackLocal(
     kind: HouseholdSyncErrorKind,
     message: string,
-    fallbackOptions: { signedOut?: boolean; clearSession?: boolean } = {}
+    fallbackOptions: {
+      signedOut?: boolean;
+      clearSession?: boolean;
+      errorSource?: string | null;
+    } = {}
   ): void {
     if (fallbackOptions.clearSession) session = null;
     signedOutFlag = fallbackOptions.signedOut ?? false;
     errorKind = kind;
     error = message;
+    errorSource = fallbackOptions.errorSource ?? null;
     busy = false;
     activateLocal();
   }
@@ -506,9 +537,11 @@ export function createActiveRepository(
     dataStore.set(emptyData());
     shoppingStore.set([]);
     pendingOutboxCount = 0;
+    failedOutboxCount = 0;
     busy = true;
     errorKind = null;
     error = null;
+    errorSource = null;
     publishStatus();
 
     try {
@@ -532,6 +565,7 @@ export function createActiveRepository(
       try {
         const entries = await outbox.list(scope);
         pendingOutboxCount = countPendingOutboxEntries(entries);
+        failedOutboxCount = countFailedOutboxEntries(entries);
       } catch {
         // Keep the zero count for an unreadable outbox; writes still work.
       }
@@ -542,6 +576,7 @@ export function createActiveRepository(
       busy = false;
       errorKind = null;
       error = null;
+      errorSource = null;
       if (activationOptions.persistSpace) {
         desiredSpaceUri = scope.spaceUri;
         saveHouseholdSpaceUri(profile, scope.spaceUri, storage);
@@ -568,6 +603,7 @@ export function createActiveRepository(
       return false;
     }
     if (input.hasPantryScope === false) {
+      clearSavedAuthMarker();
       session = null;
       fallbackLocal('config', 'Sign-in did not grant the Pantry household Space permission.');
       return false;
@@ -590,6 +626,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     return await activateShared(scope, { persistSpace: true });
   }
 
@@ -599,10 +636,12 @@ export function createActiveRepository(
       signedOutFlag = false;
       errorKind = null;
       error = null;
+      errorSource = null;
       activateLocal();
       return get(statusStore);
     }
     if (input.hasPantryScope === false) {
+      clearSavedAuthMarker();
       session = null;
       fallbackLocal('config', 'Sign-in did not grant the Pantry household Space permission.');
       return get(statusStore);
@@ -612,6 +651,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     if (!desiredSpaceUri) {
       activateLocal();
       return get(statusStore);
@@ -634,12 +674,13 @@ export function createActiveRepository(
   async function setSignedOutFailure(input?: {
     kind?: HouseholdSyncErrorKind;
     message?: string;
+    source?: string | null;
   }): Promise<ActiveRepositoryStatus> {
     session = null;
     fallbackLocal(
       input?.kind ?? 'auth',
       input?.message ?? 'Sign-in could not be restored. Your local pantry is still on this device.',
-      { signedOut: true }
+      { signedOut: true, errorSource: input?.source ?? null }
     );
     return get(statusStore);
   }
@@ -648,6 +689,7 @@ export function createActiveRepository(
     state: ActiveLaunchAuthStateLike
   ): Promise<ActiveRepositoryStatus> {
     const status = state?.status ?? state?.phase;
+    const source = typeof state?.source === 'string' ? state.source : null;
     if (status === 'signed-in' && state.session?.did) {
       return await setSession({
         did: state.session.did,
@@ -656,10 +698,30 @@ export function createActiveRepository(
     }
     if (status === 'failed') {
       const kind = launchAuthErrorKind(state.error?.kind);
-      return await setSignedOutFailure({
-        kind,
-        message: 'Sign-in could not be restored. Your local pantry is still on this device.'
-      });
+      if (state.error?.code === 'missing_pantry_scope') clearSavedAuthMarker();
+      if (kind === 'auth') {
+        return await setSignedOutFailure({
+          kind,
+          message: 'Sign-in could not be restored. Your local pantry is still on this device.',
+          source
+        });
+      }
+      const did =
+        typeof state.did === 'string' && state.did.trim().length > 0 ? state.did.trim() : null;
+      const message =
+        kind === 'config'
+          ? state.error?.code === 'missing_pantry_scope'
+            ? 'Sign-in did not grant the Pantry household Space permission.'
+            : 'Household sync setup needs attention. Your local pantry is still on this device.'
+          : kind === 'transient' || kind === 'offline'
+            ? 'Household sync couldn’t restore right now. Your local pantry is still on this device and sync will retry when you’re back online.'
+            : 'Household sync couldn’t restore right now. Your local pantry is still on this device.';
+      // Transient/offline restore keeps the intended signed-in identity and
+      // local view paused; only auth/session failures settle signed-out.
+      session = kind === 'transient' || kind === 'offline' ? (did ? { did, hasPantryScope: true } : null) : null;
+      signedOutFlag = false;
+      fallbackLocal(kind, message, { signedOut: false, errorSource: source });
+      return get(statusStore);
     }
     if (status === 'local-only') {
       return await setSession(null);
@@ -708,6 +770,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     if (disconnectOptions.clearSpace !== false) {
       desiredSpaceUri = null;
       clearSavedHouseholdSpace(profile, storage);

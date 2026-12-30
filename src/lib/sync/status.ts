@@ -1,5 +1,6 @@
 import {
   DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  isOutboxEntryFailed,
   isOutboxEntrySendable,
   type OutboxEntry
 } from './outbox.ts';
@@ -30,8 +31,12 @@ export interface HouseholdSyncSnapshot {
   /** Epoch milliseconds of the last successful sync, if any. */
   lastSyncAt?: number | null;
   pendingOutboxCount?: number;
+  /** Permanently failed/exhausted entries still holding unacknowledged local data. */
+  failedOutboxCount?: number;
   errorKind?: HouseholdSyncErrorKind | null;
   error?: string | null;
+  /** Launch-auth source behind the current error (`callback` or `restore`), if any. */
+  errorSource?: string | null;
 }
 
 /**
@@ -71,6 +76,9 @@ export interface HouseholdSyncStatusView {
   spaceUri: string | null;
   lastSyncLabel: string;
   pendingLabel: string;
+  failedOutboxCount: number;
+  failedLabel: string;
+  hasFailedOutbox: boolean;
 }
 
 export const LOCAL_ONLY_HOUSEHOLD_SYNC: Readonly<HouseholdSyncSnapshot> = Object.freeze({
@@ -81,8 +89,10 @@ export const LOCAL_ONLY_HOUSEHOLD_SYNC: Readonly<HouseholdSyncSnapshot> = Object
   spaceUri: null,
   lastSyncAt: null,
   pendingOutboxCount: 0,
+  failedOutboxCount: 0,
   errorKind: null,
-  error: null
+  error: null,
+  errorSource: null
 });
 
 export function isHouseholdSyncSnapshot(value: unknown): value is HouseholdSyncSnapshot {
@@ -142,6 +152,26 @@ export function countPendingOutboxEntries(
   return count;
 }
 
+/**
+ * Count outbox entries that are permanently failed or exhausted (including a
+ * crashed final-attempt in-flight lease). These are separate from the sendable
+ * pending count so the UI can surface writes that will not sync on their own.
+ */
+export function countFailedOutboxEntries(
+  entries: readonly Pick<
+    OutboxEntry,
+    'status' | 'attempts' | 'inFlightUntil' | 'exhausted' | 'recoverable'
+  >[],
+  now = Date.now(),
+  maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS
+): number {
+  let count = 0;
+  for (const entry of entries) {
+    if (isOutboxEntryFailed(entry, now, maxAttempts)) count += 1;
+  }
+  return count;
+}
+
 /** Relative last-sync timestamp with deterministic copy for the Settings card. */
 export function formatLastSync(lastSyncAt: unknown, now = Date.now()): string {
   const timestamp = validTimestamp(lastSyncAt);
@@ -163,6 +193,13 @@ export function pendingOutboxLabel(count: unknown): string {
   const pending = normalizeCount(count);
   if (pending === 0) return '0 changes';
   return pending === 1 ? '1 change' : `${pending} changes`;
+}
+
+/** Count label for permanently failed/exhausted outbox changes needing attention. */
+export function failedOutboxLabel(count: unknown): string {
+  const failed = normalizeCount(count);
+  if (failed === 0) return '0 changes';
+  return failed === 1 ? '1 change needs attention' : `${failed} changes need attention`;
 }
 
 function errorView(errorKind: HouseholdSyncErrorKind | null): {
@@ -226,18 +263,45 @@ export function describeHouseholdSyncStatus(
   const spaceUri = nonEmpty(snapshot.spaceUri);
   const lastSyncAt = validTimestamp(snapshot.lastSyncAt);
   const pendingCount = normalizeCount(snapshot.pendingOutboxCount);
+  const failedCount = normalizeCount(snapshot.failedOutboxCount);
   const errorKind: HouseholdSyncErrorKind | null = snapshot.errorKind ?? null;
   const hasError =
-    errorKind !== null || (typeof snapshot.error === 'string' && snapshot.error.trim().length > 0);
+    errorKind !== null ||
+    (typeof snapshot.error === 'string' && snapshot.error.trim().length > 0) ||
+    failedCount > 0;
   const base = {
     mode,
     accountDid,
     spaceUri,
     lastSyncLabel: formatLastSync(lastSyncAt, now),
-    pendingLabel: pendingOutboxLabel(pendingCount)
+    pendingLabel: pendingOutboxLabel(pendingCount),
+    failedOutboxCount: failedCount,
+    failedLabel: failedOutboxLabel(failedCount),
+    hasFailedOutbox: failedCount > 0
   };
 
   if (mode === 'local-only') {
+    if (errorKind === 'config') {
+      return {
+        ...base,
+        ...errorView('config'),
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
+    if (errorKind === 'transient' || errorKind === 'offline') {
+      return {
+        ...base,
+        badge: 'Sync issue',
+        tone: 'error',
+        headline: 'Couldn’t restore household sync',
+        detail: 'Your local pantry still works. Sync will retry when you’re back online.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
     if (hasError) {
       return {
         ...base,
@@ -263,6 +327,27 @@ export function describeHouseholdSyncStatus(
   }
 
   if (mode === 'signed-out') {
+    if (errorKind === 'config') {
+      return {
+        ...base,
+        ...errorView('config'),
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
+    if (errorKind === 'transient' || errorKind === 'offline') {
+      return {
+        ...base,
+        badge: 'Offline',
+        tone: 'warn',
+        headline: 'Waiting for connection',
+        detail: 'Changes stay queued on this device and sync when you reconnect.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
     return {
       ...base,
       badge: 'Local-only',
@@ -302,6 +387,19 @@ export function describeHouseholdSyncStatus(
   }
 
   if (hasError) {
+    if (failedCount > 0 && errorKind !== 'auth') {
+      return {
+        ...base,
+        badge: 'Sync issue',
+        tone: 'error',
+        headline: 'Some changes didn’t sync',
+        detail:
+          'Some queued changes couldn’t be saved to household sync and need attention. Your local pantry is still safe on this device.',
+        showRefresh: true,
+        canRefresh: true,
+        needsSignIn: false
+      };
+    }
     return {
       ...base,
       ...errorView(errorKind),

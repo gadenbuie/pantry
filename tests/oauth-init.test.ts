@@ -379,9 +379,15 @@ test('restore failures fall back to local-only; session errors clear the marker 
   });
   const transientResult = await transientHandle.ready;
   assert.equal(transientResult.status, 'failed');
+  assert.equal(transientResult.source, 'restore');
   assert.equal(transientResult.error?.kind, 'transient');
   assert.equal(transientResult.error?.retryable, true);
+  assert.equal(transientResult.session, null);
   assert.equal(transientStorage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(transientHandle.getState().phase, 'failed');
+  assert.equal(transientHandle.getState().source, 'restore');
+  assert.equal(transientHandle.getState().error?.kind, 'transient');
+  assert.equal(transientHandle.getState().did, DID);
   assert.equal(transientLog.entries[0].kind, 'transient');
   assert.equal(transientLog.entries[0].event, 'restore-failed');
 
@@ -395,6 +401,111 @@ test('restore failures fall back to local-only; session errors clear the marker 
   });
   assert.equal((await retryHandle.ready).status, 'signed-in');
   assert.equal(retryService.calls[0].method, 'restore');
+});
+
+test('transient restore failures can retry from the saved DID when back online', async () => {
+  const storage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const service = new FakeAuthService();
+  service.restoreError = new TypeError('Failed to fetch');
+  const ctx = createContext();
+  const handle = createLaunchAuthInit({
+    location: ctx.location,
+    history: ctx.history,
+    storage: storage.storage,
+    service
+  });
+  const failed = await handle.ready;
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error?.kind, 'transient');
+  assert.equal(handle.getState().did, DID);
+
+  service.restoreError = null;
+  const retried = await handle.retryRestore();
+  assert.equal(retried?.status, 'signed-in');
+  assert.equal(retried?.source, 'restore');
+  assert.equal(retried?.session?.did, DID);
+  assert.equal(handle.getState().phase, 'signed-in');
+  assert.equal(handle.getState().session?.did, DID);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(service.calls.filter((call) => call.method === 'restore').length, 2);
+  // Once signed in there is no failed restore left to retry.
+  assert.equal(await handle.retryRestore(), null);
+
+  const configStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const configService = new FakeAuthService();
+  configService.restoreError = new AuthError({
+    kind: 'config',
+    code: 'invalid_scope',
+    retryable: false,
+    message: 'invalid_scope'
+  });
+  const configHandle = createLaunchAuthInit({
+    location: createContext().location,
+    history: createContext().history,
+    storage: configStorage.storage,
+    service: configService
+  });
+  const configResult = await configHandle.ready;
+  assert.equal(configResult.status, 'failed');
+  assert.equal(configResult.error?.kind, 'config');
+  assert.equal(configResult.error?.code, 'invalid_scope');
+  assert.equal(configHandle.getState().did, DID);
+  assert.equal(configStorage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(await configHandle.retryRestore(), null, 'config failures wait for setup repair');
+});
+
+test('callback and restore sessions without the Pantry Space scope fail as config and clear the DID marker', async () => {
+  const noScopeProfile = makeProfile(DID, {
+    scope: 'atproto',
+    hasPantryScope: false
+  });
+
+  const callbackService = new FakeAuthService();
+  callbackService.callbackResult = { session: noScopeProfile, state: 's1' };
+  const callbackStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const callbackCtx = createContext({ hash: '#state=s1&code=c1' });
+  const callbackLog = captureLogger();
+  const callbackHandle = createLaunchAuthInit({
+    location: callbackCtx.location,
+    history: callbackCtx.history,
+    storage: callbackStorage.storage,
+    service: callbackService,
+    logger: callbackLog.logger
+  });
+  const callbackResult = await callbackHandle.ready;
+  assert.equal(callbackResult.status, 'failed');
+  assert.equal(callbackResult.source, 'callback');
+  assert.equal(callbackResult.error?.kind, 'config');
+  assert.equal(callbackResult.error?.code, 'missing_pantry_scope');
+  assert.equal(callbackResult.session, null);
+  assert.equal(callbackHandle.getState().phase, 'failed');
+  assert.equal(callbackHandle.getState().session, null);
+  assert.equal(callbackStorage.map.has(STORAGE_KEYS.authSession), false);
+  assert.equal(callbackStorage.calls.some((call) => call.op === 'set'), false);
+  assert.equal(callbackLog.entries[0]?.code, 'missing_pantry_scope');
+
+  const restoreService = new FakeAuthService();
+  restoreService.restoreResult = noScopeProfile;
+  const restoreStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const restoreCtx = createContext();
+  const restoreLog = captureLogger();
+  const restoreHandle = createLaunchAuthInit({
+    location: restoreCtx.location,
+    history: restoreCtx.history,
+    storage: restoreStorage.storage,
+    service: restoreService,
+    logger: restoreLog.logger
+  });
+  const restoreResult = await restoreHandle.ready;
+  assert.equal(restoreResult.status, 'failed');
+  assert.equal(restoreResult.source, 'restore');
+  assert.equal(restoreResult.error?.kind, 'config');
+  assert.equal(restoreResult.error?.code, 'missing_pantry_scope');
+  assert.equal(restoreHandle.getState().phase, 'failed');
+  assert.equal(restoreStorage.map.has(STORAGE_KEYS.authSession), false);
+  assert.equal(restoreStorage.calls.some((call) => call.op === 'remove'), true);
+  assert.equal(restoreLog.entries[0]?.event, 'restore-failed');
+  assert.equal(restoreLog.entries[0]?.code, 'missing_pantry_scope');
 });
 
 test('callback failure cleans the URL, logs safely, stores nothing, and continues local-only', async () => {
@@ -530,6 +641,52 @@ test('saved DID storage helpers validate, persist, and clear only the auth marke
   assert.equal(readSavedAuthDid(throwing), null);
   assert.equal(saveAuthDid(DID, throwing), false);
   clearSavedAuthDid(throwing);
+});
+
+test('launch auth handle adopts interactive sessions, rejects missing scope, and clears sign-out state', async () => {
+  const service = new FakeAuthService();
+  const storage = createStorage();
+  const ctx = createContext();
+  const handle = createLaunchAuthInit({
+    location: ctx.location,
+    history: ctx.history,
+    storage: storage.storage,
+    service
+  });
+  assert.equal((await handle.ready).status, 'local-only');
+  const phases: string[] = [];
+  const unsubscribe = handle.subscribe((state) => phases.push(state.phase));
+
+  assert.equal(handle.adoptSignedInSession(makeProfile(), 'restore'), true);
+  assert.equal(handle.getState().phase, 'signed-in');
+  assert.equal(handle.getState().source, 'restore');
+  assert.equal(handle.getState().session?.did, DID);
+  assert.equal(handle.getState().did, DID);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+
+  assert.equal(
+    handle.adoptSignedInSession(
+      makeProfile(DID, { scope: 'atproto', hasPantryScope: false }),
+      'callback'
+    ),
+    false
+  );
+  assert.equal(handle.getState().phase, 'failed');
+  assert.equal(handle.getState().source, 'callback');
+  assert.equal(handle.getState().session, null);
+  assert.equal(handle.getState().error?.kind, 'config');
+  assert.equal(handle.getState().error?.code, 'missing_pantry_scope');
+  assert.equal(storage.map.has(STORAGE_KEYS.authSession), false);
+
+  assert.equal(handle.adoptSignedInSession(makeProfile(), 'callback'), true);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+  handle.clearSignedInSession();
+  assert.equal(handle.getState().phase, 'local-only');
+  assert.equal(handle.getState().session, null);
+  assert.equal(handle.getState().did, null);
+  assert.equal(storage.map.has(STORAGE_KEYS.authSession), false);
+  assert.deepEqual(phases, ['local-only', 'signed-in', 'failed', 'signed-in', 'local-only']);
+  unsubscribe();
 });
 
 test('a null location (non-browser environment) resolves local-only', async () => {

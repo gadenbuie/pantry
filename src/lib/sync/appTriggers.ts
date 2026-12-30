@@ -14,6 +14,7 @@ import { pullSharedPantry, type PullSyncSummary } from './pullSync.ts';
 import type { KeyValueStore } from './keyValueStore.ts';
 import type { SyncScope } from './namespaces.ts';
 import {
+  countFailedOutboxEntries,
   LOCAL_ONLY_HOUSEHOLD_SYNC,
   type HouseholdSyncErrorKind,
   type HouseholdSyncService,
@@ -337,6 +338,16 @@ export function createSharedSyncRuntime(
       const result = await flusher.flush();
       const error = stopReasonError(result.stopped);
       if (error) throw error;
+      if (result.stopped === null) {
+        const entries = await outbox.list(scope);
+        const failed = countFailedOutboxEntries(entries, options.now ? options.now() : Date.now());
+        if (result.failed > 0 || failed > 0) {
+          throw new AppSyncError(
+            'unknown',
+            'Some queued changes couldn’t be saved to household sync. They stay on this device and need attention.'
+          );
+        }
+      }
       return result;
     },
 
@@ -376,8 +387,10 @@ export interface AppSyncRepositoryStatus {
   busy?: boolean;
   errorKind?: HouseholdSyncErrorKind | null;
   error?: string | null;
+  errorSource?: string | null;
   lastSyncAt?: number | null;
   pendingOutboxCount?: number;
+  failedOutboxCount?: number;
   online?: boolean;
 }
 
@@ -442,8 +455,10 @@ function sameSnapshot(a: HouseholdSyncSnapshot, b: HouseholdSyncSnapshot): boole
     a.spaceUri === b.spaceUri &&
     a.lastSyncAt === b.lastSyncAt &&
     a.pendingOutboxCount === b.pendingOutboxCount &&
+    a.failedOutboxCount === b.failedOutboxCount &&
     a.errorKind === b.errorKind &&
-    a.error === b.error
+    a.error === b.error &&
+    a.errorSource === b.errorSource
   );
 }
 
@@ -494,8 +509,10 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
           ? runtimeLastSyncAt ?? latestStatus.lastSyncAt ?? null
           : latestStatus.lastSyncAt ?? null,
       pendingOutboxCount: latestStatus.pendingOutboxCount ?? 0,
+      failedOutboxCount: latestStatus.failedOutboxCount ?? 0,
       errorKind,
-      error
+      error,
+      errorSource: latestStatus.errorSource ?? null
     };
   }
 

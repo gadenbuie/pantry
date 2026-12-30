@@ -613,6 +613,93 @@ test('persists the active Space per profile and restores it through launch auth 
   assert.equal(readSavedHouseholdSpace('prod', storage.localStorage), null);
 });
 
+test('launch auth failures keep source/kind, pause transient restores in local view, and only auth settles signed-out', async () => {
+  const harness = makeHarness();
+  const { active } = harness;
+  await active.createItem({ name: 'Coffee' }, 1, 'manual');
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  await active.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 2, 'scan');
+  assert.equal(active.getStatus().mode, 'shared');
+
+  const paused = await active.applyLaunchAuthState({
+    phase: 'failed',
+    source: 'restore',
+    did: ALICE,
+    error: { kind: 'transient' }
+  });
+  assert.equal(paused.mode, 'local-only');
+  assert.equal(paused.errorKind, 'transient');
+  assert.equal(paused.errorSource, 'restore');
+  assert.equal(paused.accountDid, ALICE);
+  assert.equal(active.getSharedStore(), null, 'transient restore pauses triggers/shared activation');
+  assert.deepEqual(active.getData().items.map((item) => item.name), ['Coffee']);
+  assert.equal(readSavedHouseholdSpace('prod', harness.storage.localStorage), SPACE_A);
+
+  const restored = await active.applyLaunchAuthState({
+    phase: 'signed-in',
+    source: 'restore',
+    session: { did: ALICE, hasPantryScope: true }
+  });
+  assert.equal(restored.mode, 'shared');
+  assert.equal(restored.errorKind, null);
+  assert.equal(restored.errorSource, null);
+  assert.deepEqual(active.getData().items.map((item) => item.name), ['Oats']);
+
+  const config = await active.applyLaunchAuthState({
+    phase: 'failed',
+    source: 'callback',
+    error: { kind: 'config', code: 'invalid_scope' }
+  });
+  assert.equal(config.mode, 'local-only');
+  assert.equal(config.errorKind, 'config');
+  assert.equal(config.errorSource, 'callback');
+  assert.match(config.error ?? '', /setup needs attention/i);
+  assert.equal(active.getData().items[0].name, 'Coffee');
+
+  const auth = await active.applyLaunchAuthState({
+    phase: 'failed',
+    source: 'restore',
+    error: { kind: 'session' }
+  });
+  assert.equal(auth.mode, 'signed-out');
+  assert.equal(auth.errorKind, 'auth');
+  assert.equal(auth.errorSource, 'restore');
+});
+
+test('sessions without Pantry Space scope fail as config and clear stale DID markers', async () => {
+  const harness = makeHarness();
+  const { active } = harness;
+  const authKey = storageKeysForProfile('prod').authSession;
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const viaLaunch = await active.applyLaunchAuthState({
+    phase: 'signed-in',
+    source: 'restore',
+    session: { did: ALICE, hasPantryScope: false }
+  });
+  assert.equal(viaLaunch.mode, 'local-only');
+  assert.equal(viaLaunch.errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+  assert.equal(harness.sharedCreations.count, 0);
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const connected = await active.connectHousehold({
+    accountDid: ALICE,
+    spaceUri: SPACE_A,
+    hasPantryScope: false
+  });
+  assert.equal(connected, false);
+  assert.equal(active.getStatus().mode, 'local-only');
+  assert.equal(active.getStatus().errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const viaSession = await active.setSession({ did: ALICE, hasPantryScope: false });
+  assert.equal(viaSession.mode, 'local-only');
+  assert.equal(viaSession.errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+});
+
 test('active store and shopping facades follow the current mode through one contract', async () => {
   const harness = makeHarness();
   const { active, localPantry } = harness;
@@ -644,6 +731,9 @@ test('active store and shopping facades follow the current mode through one cont
     () => pantryFacade.replaceData(emptyData()),
     /local-only mode/
   );
+  const sharedImport = await active.importData({ version: 1, items: [], movements: [] });
+  assert.equal(sharedImport.ok, false);
+  if (!sharedImport.ok) assert.equal(sharedImport.error.code, 'unsupported');
   assert.equal(localPantry.load().items[0].name, 'Coffee');
 
   await shoppingFacade.clear();
