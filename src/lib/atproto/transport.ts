@@ -457,9 +457,11 @@ function compareTransportRecords(a: TransportRecord, b: TransportRecord): number
 /**
  * Raw SDK methods return `XrpcResponse` (`{ body, status, headers }`) while the
  * typed helpers return the flattened/validated body. Accept both shapes.
+ * `XrpcResponse.body` is a prototype getter, so detect it with `in` rather than
+ * an own-property check.
  */
 function unwrapResponseBody(response: unknown): unknown {
-  if (isObject(response) && Object.hasOwn(response, 'body')) {
+  if (isObject(response) && 'body' in response) {
     return response.body;
   }
   return response;
@@ -831,6 +833,7 @@ export function createSpaceTransport(options: CreateSpaceTransportOptions = {}):
           for (const collection of collections) {
             let cursor: string | undefined;
             const seenCursors = new Set<string>();
+            const seenRecordKeys = new Set<string>();
             try {
               for (;;) {
                 if (listOptions.signal?.aborted) {
@@ -849,7 +852,11 @@ export function createSpaceTransport(options: CreateSpaceTransportOptions = {}):
                   ...(cursor !== undefined ? { cursor } : {}),
                   ...(listOptions.signal !== undefined ? { signal: listOptions.signal } : {})
                 });
-                records.push(...page.records);
+                for (const record of page.records) {
+                  if (seenRecordKeys.has(record.recordKey)) continue;
+                  seenRecordKeys.add(record.recordKey);
+                  records.push(record);
+                }
                 skipped.push(...page.skipped);
                 const nextCursor = page.cursor;
                 if (

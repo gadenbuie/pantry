@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { XrpcResponse } from '@atproto/lex';
 import {
   ALL_PANTRY_COLLECTIONS,
   TransportError,
@@ -834,8 +835,80 @@ test('listAllRecords stops on repeated cursor and ignores extra ledger fields', 
     collection: PANTRY_ITEM_NSID
   });
   assert.equal(calls, 2, 'stops after the repeated cursor is observed once');
-  assert.equal(result.records.length, 2);
+  assert.equal(result.records.length, 1, 'duplicate page records are not appended twice');
   assert.equal(transport !== repeated, true);
+});
+
+test('unwraps real SDK XrpcResponse prototype body getter for list, get, and put', async () => {
+  const pageBody = {
+    records: [
+      {
+        collection: PANTRY_ITEM_NSID,
+        rkey: ITEM_KEY_A,
+        cid: 'cid-a',
+        value: itemWire()
+      }
+    ],
+    cursor: 'next'
+  };
+  const getBody = {
+    uri: `at://${MEMBER_A}/${PANTRY_ITEM_NSID}/${ITEM_KEY_A}`,
+    cid: 'cid-a',
+    value: itemWire()
+  };
+  const putBody = {
+    uri: `at://${MEMBER_A}/${PANTRY_ITEM_NSID}/${ITEM_KEY_A}`,
+    cid: 'cid-b'
+  };
+  const makeResponse = (body: unknown) =>
+    new XrpcResponse({} as never, 200, new Headers(), {
+      encoding: 'application/json',
+      body: body as never
+    });
+  const sample = makeResponse(pageBody);
+  assert.equal(Object.hasOwn(sample, 'body'), false);
+  assert.equal('body' in sample, true);
+
+  const testTransport = createSpaceTransport({
+    loadSdk: async () => ({
+      SpaceClient: {
+        openSpace: () =>
+          ({
+            uri: SPACE_URI,
+            async *writers() {},
+            listRecords: async () => makeResponse(pageBody),
+            getRecord: async () => makeResponse(getBody),
+            putRecord: async () => makeResponse(putBody),
+            deleteRecord: async () => makeResponse(undefined)
+          }) satisfies TransportSpaceClientLike
+      },
+      pantrySpaceType: {}
+    })
+  });
+
+  const page = await testTransport.listRecordPage(makeAgent(), SPACE_URI, {
+    authorDid: MEMBER_A,
+    collection: PANTRY_ITEM_NSID
+  });
+  assert.equal(page.records.length, 1);
+  assert.equal(page.records[0].recordKey, ITEM_KEY_A);
+  assert.equal(page.cursor, 'next');
+
+  const fetched = await testTransport.getRecord(makeAgent(), SPACE_URI, {
+    authorDid: MEMBER_A,
+    collection: PANTRY_ITEM_NSID,
+    recordKey: ITEM_KEY_A
+  });
+  assert.ok(fetched);
+  assert.equal(fetched.cid, 'cid-a');
+  assert.equal(fetched.recordKey, ITEM_KEY_A);
+
+  const put = await testTransport.putRecord(makeAgent(), SPACE_URI, {
+    collection: PANTRY_ITEM_NSID,
+    recordKey: ITEM_KEY_A,
+    record: itemWire()
+  });
+  assert.deepEqual(put, { uri: putBody.uri, cid: 'cid-b' });
 });
 
 // ---------------------------------------------------------------------------
