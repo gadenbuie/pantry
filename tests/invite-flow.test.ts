@@ -289,6 +289,12 @@ test('HouseholdSyncSection and SettingsSheet mount the authority flow behind inj
   assert.match(section, /canSetupSpace = Boolean\(spaceService && spaceAgent\)/);
   assert.match(section, /disabled=\{!canSetupSpace\}/);
   assert.match(section, /export let authorityOpen = false/);
+  assert.match(
+    section,
+    /aria-controls=\{canSetupSpace && authorityOpen \? 'household-authority-flow' : undefined\}/,
+    'aria-controls only references the flow id while expanded'
+  );
+  assert.match(section, /id=\{authorityOpen \? 'household-authority-flow' : undefined\}/);
   assert.match(section, /import CreateSpaceFlow/);
   assert.match(section, /<CreateSpaceFlow/);
   assert.match(section, /onClose=\{\(\) => \(authorityOpen = false\)\}/);

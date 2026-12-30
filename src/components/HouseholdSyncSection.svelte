@@ -256,7 +256,7 @@
       on:click={() => (authorityOpen = !authorityOpen)}
       disabled={!canSetupSpace}
       aria-expanded={canSetupSpace ? authorityOpen : undefined}
-      aria-controls={canSetupSpace ? 'household-authority-flow' : undefined}
+      aria-controls={canSetupSpace && authorityOpen ? 'household-authority-flow' : undefined}
       aria-describedby={canSetupSpace ? undefined : 'household-space-unavailable'}
     >
       <Icon name="archive" size={18} />
