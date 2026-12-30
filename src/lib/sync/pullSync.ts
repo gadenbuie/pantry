@@ -21,6 +21,7 @@ import {
   CACHED_SPACE_RECORD_VERSION,
   cachedRecordKey,
   parseCachedSpaceRecord,
+  serializeSharedPantryWrite,
   type CachedSpaceRecord
 } from '../repository/sharedPantryRepository.ts';
 import {
@@ -515,133 +516,146 @@ export async function pullSharedPantry(
     }
   }
 
-  // 3. Read the existing cache and pending outbox writes before reconciling.
-  let cachedEntries: Map<string, CachedEntry>;
-  let protectedCoordinates: Set<string>;
-  try {
-    cachedEntries = await readCachedEntries(store, scope);
-    protectedCoordinates = await readPendingOutboxCoordinates(store, scope);
-  } catch (error) {
-    failures.push({
-      scope: 'cache',
-      kind: 'storage',
-      retryable: true,
-      message: `Could not read shared pantry cache: ${errorMessage(error)}`
-    });
-    return summary('failed');
-  }
-
-  // 4. Stage cache upserts and deletes from complete listings only.
-  const puts = new Map<string, { raw: string; previous: string | undefined }>();
-  const deletes = new Map<string, { previous: string }>();
-  const blockedCoordinates = new Set<string>();
-  const selectedCollections = new Set(collections);
-
-  for (const authorDid of writers) {
-    if (failedAuthors.has(authorDid)) continue;
-    for (const collection of collections) {
-      const key = collectionKey(authorDid, collection);
-      const pair = listings.get(key) ?? { records: [], skipped: [] };
-      const remoteRecordKeys = new Set<string>();
-
-      for (const record of pair.records) {
-        remoteRecordKeys.add(record.recordKey);
-        const coordinate = coordinateKey(authorDid, collection, record.recordKey);
-        if (authorDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
-          blockedCoordinates.add(coordinate);
-          continue;
-        }
-        const cacheKey = cachedRecordKey(scope, authorDid, collection, record.recordKey);
-        const existing = cachedEntries.get(cacheKey);
-        if (
-          existing &&
-          canonicalJson(existing.envelope.record) === canonicalJson(record.wire)
-        ) {
-          unchanged += 1;
-          continue;
-        }
-        const envelope: CachedSpaceRecord = {
-          version: CACHED_SPACE_RECORD_VERSION,
-          authorDid,
-          collection,
-          recordKey: record.recordKey,
-          record: record.wire
-        };
-        puts.set(cacheKey, {
-          raw: JSON.stringify(envelope),
-          previous: existing?.raw
+  // 3. Reconcile cache under the shared per-store/scope write queue so a
+  //    concurrent local repository write either lands first (its pending outbox
+  //    entries are then protected) or waits until this pull finishes.
+  type ReconcileOutcome = { failed: boolean; protectedCount: number };
+  const outcome = await serializeSharedPantryWrite(
+    store,
+    scope,
+    async (): Promise<ReconcileOutcome> => {
+      // Read the existing cache and pending outbox writes before reconciling.
+      let cachedEntries: Map<string, CachedEntry>;
+      let protectedCoordinates: Set<string>;
+      try {
+        cachedEntries = await readCachedEntries(store, scope);
+        protectedCoordinates = await readPendingOutboxCoordinates(store, scope);
+      } catch (error) {
+        failures.push({
+          scope: 'cache',
+          kind: 'storage',
+          retryable: true,
+          message: `Could not read shared pantry cache: ${errorMessage(error)}`
         });
+        return { failed: true, protectedCount: 0 };
       }
 
-      for (const entry of cachedEntries.values()) {
-        const envelope = entry.envelope;
-        if (envelope.authorDid !== authorDid || envelope.collection !== collection) continue;
-        if (remoteRecordKeys.has(envelope.recordKey)) continue;
-        const coordinate = coordinateKey(authorDid, collection, envelope.recordKey);
-        if (authorDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
-          blockedCoordinates.add(coordinate);
-          continue;
+      // 4. Stage cache upserts and deletes from complete listings only.
+      const puts = new Map<string, { raw: string; previous: string | undefined }>();
+      const deletes = new Map<string, { previous: string }>();
+      const blockedCoordinates = new Set<string>();
+      const selectedCollections = new Set(collections);
+
+      for (const authorDid of writers) {
+        if (failedAuthors.has(authorDid)) continue;
+        for (const collection of collections) {
+          const key = collectionKey(authorDid, collection);
+          const pair = listings.get(key) ?? { records: [], skipped: [] };
+          const remoteRecordKeys = new Set<string>();
+
+          for (const record of pair.records) {
+            remoteRecordKeys.add(record.recordKey);
+            const coordinate = coordinateKey(authorDid, collection, record.recordKey);
+            if (authorDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
+              blockedCoordinates.add(coordinate);
+              continue;
+            }
+            const cacheKey = cachedRecordKey(scope, authorDid, collection, record.recordKey);
+            const existing = cachedEntries.get(cacheKey);
+            if (
+              existing &&
+              canonicalJson(existing.envelope.record) === canonicalJson(record.wire)
+            ) {
+              unchanged += 1;
+              continue;
+            }
+            const envelope: CachedSpaceRecord = {
+              version: CACHED_SPACE_RECORD_VERSION,
+              authorDid,
+              collection,
+              recordKey: record.recordKey,
+              record: record.wire
+            };
+            puts.set(cacheKey, {
+              raw: JSON.stringify(envelope),
+              previous: existing?.raw
+            });
+          }
+
+          for (const entry of cachedEntries.values()) {
+            const envelope = entry.envelope;
+            if (envelope.authorDid !== authorDid || envelope.collection !== collection) continue;
+            if (remoteRecordKeys.has(envelope.recordKey)) continue;
+            const coordinate = coordinateKey(authorDid, collection, envelope.recordKey);
+            if (authorDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
+              blockedCoordinates.add(coordinate);
+              continue;
+            }
+            if (!puts.has(entry.key)) deletes.set(entry.key, { previous: entry.raw });
+          }
         }
-        if (!puts.has(entry.key)) deletes.set(entry.key, { previous: entry.raw });
       }
-    }
-  }
 
-  // Writers explicitly reported removed by the Space writer set are pruned from
-  // the cache (except protected own pending writes).
-  for (const removedDid of removedWriters) {
-    for (const entry of cachedEntries.values()) {
-      const envelope = entry.envelope;
-      if (envelope.authorDid !== removedDid) continue;
-      if (!selectedCollections.has(envelope.collection)) continue;
-      const coordinate = coordinateKey(removedDid, envelope.collection, envelope.recordKey);
-      if (removedDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
-        blockedCoordinates.add(coordinate);
-        continue;
+      // Writers explicitly reported removed by the Space writer set are pruned
+      // from the cache (except protected own pending writes).
+      for (const removedDid of removedWriters) {
+        for (const entry of cachedEntries.values()) {
+          const envelope = entry.envelope;
+          if (envelope.authorDid !== removedDid) continue;
+          if (!selectedCollections.has(envelope.collection)) continue;
+          const coordinate = coordinateKey(removedDid, envelope.collection, envelope.recordKey);
+          if (removedDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
+            blockedCoordinates.add(coordinate);
+            continue;
+          }
+          if (!puts.has(entry.key)) deletes.set(entry.key, { previous: entry.raw });
+        }
       }
-      if (!puts.has(entry.key)) deletes.set(entry.key, { previous: entry.raw });
-    }
-  }
 
-  // 5. Apply staged mutations (puts before deletes) with rollback on failure.
-  const sortedPuts = [...puts.entries()].sort(([a], [b]) => compareText(a, b));
-  const sortedDeletes = [...deletes.entries()].sort(([a], [b]) => compareText(a, b));
-  const applied: Array<{ key: string; previous: string | undefined }> = [];
+      // 5. Apply staged mutations (puts before deletes) with rollback on failure.
+      const sortedPuts = [...puts.entries()].sort(([a], [b]) => compareText(a, b));
+      const sortedDeletes = [...deletes.entries()].sort(([a], [b]) => compareText(a, b));
+      const applied: Array<{ key: string; previous: string | undefined }> = [];
 
-  if (sortedPuts.length > 0 || sortedDeletes.length > 0) {
-    try {
-      for (const [key, put] of sortedPuts) {
-        await store.put(key, put.raw);
-        applied.push({ key, previous: put.previous });
-      }
-      for (const [key, removal] of sortedDeletes) {
-        await store.delete(key);
-        applied.push({ key, previous: removal.previous });
-      }
-    } catch (error) {
-      const rollbackFailures: string[] = [];
-      for (const change of applied.reverse()) {
+      if (sortedPuts.length > 0 || sortedDeletes.length > 0) {
         try {
-          if (change.previous === undefined) await store.delete(change.key);
-          else await store.put(change.key, change.previous);
-        } catch {
-          rollbackFailures.push(change.key);
+          for (const [key, put] of sortedPuts) {
+            await store.put(key, put.raw);
+            applied.push({ key, previous: put.previous });
+          }
+          for (const [key, removal] of sortedDeletes) {
+            await store.delete(key);
+            applied.push({ key, previous: removal.previous });
+          }
+        } catch (error) {
+          const rollbackFailures: string[] = [];
+          for (const change of applied.reverse()) {
+            try {
+              if (change.previous === undefined) await store.delete(change.key);
+              else await store.put(change.key, change.previous);
+            } catch {
+              rollbackFailures.push(change.key);
+            }
+          }
+          const rollbackNote = rollbackFailures.length
+            ? `; rollback failed for ${rollbackFailures.length} cache record(s)`
+            : '';
+          failures.push({
+            scope: 'cache',
+            kind: 'storage',
+            retryable: true,
+            message: `Could not update shared pantry cache: ${errorMessage(error)}${rollbackNote}`
+          });
+          return { failed: true, protectedCount: blockedCoordinates.size };
         }
+        upserted = sortedPuts.length;
+        deleted = sortedDeletes.length;
       }
-      const rollbackNote = rollbackFailures.length
-        ? `; rollback failed for ${rollbackFailures.length} cache record(s)`
-        : '';
-      failures.push({
-        scope: 'cache',
-        kind: 'storage',
-        retryable: true,
-        message: `Could not update shared pantry cache: ${errorMessage(error)}${rollbackNote}`
-      });
-      return summary('failed', blockedCoordinates.size);
+
+      return { failed: false, protectedCount: blockedCoordinates.size };
     }
-    upserted = sortedPuts.length;
-    deleted = sortedDeletes.length;
-  }
+  );
+  if (outcome.failed) return summary('failed', outcome.protectedCount);
 
   // 6. Publish the folded view through the injected refold hook.
   if ((upserted > 0 || deleted > 0) && options.onRefold) {
@@ -669,5 +683,5 @@ export async function pullSharedPantry(
   }
   if (failures.length > 0 && status === 'ok') status = 'partial';
 
-  return summary(status, blockedCoordinates.size);
+  return summary(status, outcome.protectedCount);
 }

@@ -813,6 +813,64 @@ test('pull only touches cache records in its own profile/account/Space scope', a
   assert.equal((await cachedKeys(store, prodAlice)).length, 1);
 });
 
+test('concurrent local repository write during pull apply is not overwritten', async () => {
+  const inner = new InMemoryKeyValueStore();
+  const oatsCacheKey = cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY);
+  await putCached(
+    inner,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+
+  const now = 1_700_000_000_000;
+  let repo!: ReturnType<typeof createSharedPantryRepository>;
+  let localWrite: Promise<unknown> | undefined;
+  let hooked = false;
+  const store: KeyValueStore = {
+    get: (key) => inner.get(key),
+    put: async (key, value) => {
+      if (!hooked && key === oatsCacheKey) {
+        hooked = true;
+        // Start a local edit while pull is applying its staged cache put. In an
+        // unserialized pull this local write finishes first and pull overwrites
+        // it; with the shared write queue it runs after pull and wins.
+        localWrite = Promise.resolve(repo.updateItem(OATS_KEY, { name: 'Local Oats' }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      await inner.put(key, value);
+    },
+    delete: (key) => inner.delete(key),
+    listKeys: (prefix) => inner.listKeys(prefix),
+    clearPrefix: (prefix) => inner.clearPrefix(prefix)
+  };
+
+  repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats', updatedAt: 1000 }))
+  ]);
+
+  const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.ok(localWrite, 'local write was triggered during pull apply');
+  await localWrite;
+
+  assert.equal(summary.status, 'ok');
+  assert.equal(summary.upserted, 1);
+  const cached = parseCachedSpaceRecord(JSON.parse((await inner.get(oatsCacheKey))!));
+  assert.equal(
+    (cached?.record as WireItemRecord).name,
+    'Local Oats',
+    'local write wins over the older remote listing'
+  );
+  const pending = await new Outbox({ store }).list(prodAlice);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]!.collection, PANTRY_ITEM_NSID);
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Local Oats');
+});
+
 test('storage write failure rolls back staged cache changes and reports failed', async () => {
   const inner = new InMemoryKeyValueStore();
   const seedKey = cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, CORN_KEY);
