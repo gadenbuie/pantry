@@ -69,7 +69,10 @@ export type PullSyncSummary = {
   unchanged: number;
   /** Stale cached records deleted because they were absent from a complete listing. */
   deleted: number;
-  /** Own pending-outbox coordinates left untouched instead of overwritten/deleted. */
+  /**
+   * Own pending-outbox or concurrently changed coordinates left untouched
+   * instead of overwritten/deleted.
+   */
   protected: number;
   skipped: SkippedTransportRecord[];
   failures: PullSyncFailure[];
@@ -404,6 +407,14 @@ async function readPendingOutboxCoordinates(
   return protectedCoordinates;
 }
 
+function changedSinceBaseline(
+  baseline: ReadonlyMap<string, string>,
+  cacheKey: string,
+  currentRaw: string | undefined
+): boolean {
+  return baseline.get(cacheKey) !== currentRaw;
+}
+
 /**
  * Pull household records from the Space writer set into the scoped cache and
  * notify the fold to republish.
@@ -416,12 +427,19 @@ async function readPendingOutboxCoordinates(
  *   untouched while healthy pairs merge, reporting `partial`;
  * - records absent from a complete listing are removed from the cache, and
  *   cached records of writers reported removed are pruned;
- * - own coordinates with pending outbox entries are never overwritten or
- *   deleted, so pull cannot erase unflushed local writes;
+ * - own coordinates with sendable outbox entries are never overwritten or
+ *   deleted, so pull cannot erase unflushed local writes; permanently
+ *   exhausted entries do not protect coordinates;
+ * - the cache and sendable-outbox coordinate baseline are snapshotted before
+ *   network listings, and any coordinate whose cached payload changed since
+ *   that baseline, or that had a pending outbox entry at baseline or reconcile
+ *   time, is never overwritten or deleted. A local write that is flushed and
+ *   acknowledged while pull listings are in flight therefore cannot be erased
+ *   by the stale listing;
  * - malformed listed records are skipped and reported, never cached, and a
  *   skipped listed record key leaves any previously verified cached copy at
  *   that coordinate intact instead of deleting it as absent;
- * - cache writes are rolled back on storage failure before returning `failed`.
+ * - cache write failures roll back staged changes before returning `failed`.
  *
  * Quantity is never cached or written here; cached wire records are folded to
  * derive quantity and status on read. `onRefold` runs only after mutations.
@@ -464,6 +482,32 @@ export async function pullSharedPantry(
     failures,
     refreshed
   });
+
+  // 0. Snapshot the cache and sendable-outbox coordinates before any network
+  //    listing, under the shared write queue so a concurrent local write is
+  //    either included in the baseline or visibly changes the cache later.
+  let baselineCache: Map<string, string>;
+  let baselineProtectedCoordinates: Set<string>;
+  try {
+    const baseline = await serializeSharedPantryWrite(store, scope, async () => {
+      const cached = await readCachedEntries(store, scope);
+      const pending = await readPendingOutboxCoordinates(store, scope);
+      return {
+        cache: new Map([...cached].map(([key, entry]) => [key, entry.raw])),
+        pending
+      };
+    });
+    baselineCache = baseline.cache;
+    baselineProtectedCoordinates = baseline.pending;
+  } catch (error) {
+    failures.push({
+      scope: 'cache',
+      kind: 'storage',
+      retryable: true,
+      message: `Could not read shared pantry cache: ${errorMessage(error)}`
+    });
+    return summary('failed');
+  }
 
   // 1. Resolve the writer set.
   let writerEntries: SpaceWriter[];
@@ -536,7 +580,14 @@ export async function pullSharedPantry(
       let protectedCoordinates: Set<string>;
       try {
         cachedEntries = await readCachedEntries(store, scope);
-        protectedCoordinates = await readPendingOutboxCoordinates(store, scope);
+        const currentPending = await readPendingOutboxCoordinates(store, scope);
+        // Protect coordinates with a sendable outbox entry now OR at baseline:
+        // an entry acknowledged while listings were in flight still means the
+        // stale listing may predate its acknowledged write.
+        protectedCoordinates = new Set([
+          ...baselineProtectedCoordinates,
+          ...currentPending
+        ]);
       } catch (error) {
         failures.push({
           scope: 'cache',
@@ -580,6 +631,10 @@ export async function pullSharedPantry(
             }
             const cacheKey = cachedRecordKey(scope, authorDid, collection, record.recordKey);
             const existing = cachedEntries.get(cacheKey);
+            if (changedSinceBaseline(baselineCache, cacheKey, existing?.raw)) {
+              blockedCoordinates.add(coordinate);
+              continue;
+            }
             if (
               existing &&
               canonicalJson(existing.envelope.record) === canonicalJson(record.wire)
@@ -609,13 +664,17 @@ export async function pullSharedPantry(
               blockedCoordinates.add(coordinate);
               continue;
             }
+            if (changedSinceBaseline(baselineCache, entry.key, entry.raw)) {
+              blockedCoordinates.add(coordinate);
+              continue;
+            }
             if (!puts.has(entry.key)) deletes.set(entry.key, { previous: entry.raw });
           }
         }
       }
 
       // Writers explicitly reported removed by the Space writer set are pruned
-      // from the cache (except protected own pending writes).
+      // from the cache (except protected own pending or concurrently changed writes).
       for (const removedDid of removedWriters) {
         for (const entry of cachedEntries.values()) {
           const envelope = entry.envelope;
@@ -623,6 +682,10 @@ export async function pullSharedPantry(
           if (!selectedCollections.has(envelope.collection)) continue;
           const coordinate = coordinateKey(removedDid, envelope.collection, envelope.recordKey);
           if (removedDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
+            blockedCoordinates.add(coordinate);
+            continue;
+          }
+          if (changedSinceBaseline(baselineCache, entry.key, entry.raw)) {
             blockedCoordinates.add(coordinate);
             continue;
           }

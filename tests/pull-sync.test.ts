@@ -15,19 +15,24 @@ import type {
 import type { SpaceWriter } from '../src/lib/atproto/space.ts';
 import {
   TransportError,
+  type DeleteTransportRecordInput,
   type ListTransportPageOptions,
   type ListTransportWritersOptions,
+  type PutTransportRecordInput,
   type SpaceAgentLike,
+  type SpaceTransport,
   type TransportRecord,
   type TransportRecordPage,
   type TransportErrorKind,
   type SkippedTransportRecord
 } from '../src/lib/atproto/transport.ts';
+import type { AuthSessionService } from '../src/lib/atproto/oauth.ts';
 import { barcodeItemKey } from '../src/lib/shared/keys.ts';
 import { nextTid } from '../src/lib/shared/tid.ts';
 import { InMemoryKeyValueStore, type KeyValueStore } from '../src/lib/sync/keyValueStore.ts';
 import { cachePrefix, type SyncScope } from '../src/lib/sync/namespaces.ts';
 import { Outbox } from '../src/lib/sync/outbox.ts';
+import { createOutboxFlusher } from '../src/lib/sync/outboxFlusher.ts';
 import {
   pullSharedPantry,
   type PullSharedPantryOptions,
@@ -1050,6 +1055,105 @@ test('concurrent local repository write during pull apply is not overwritten', a
   assert.equal(pending[0]!.collection, PANTRY_ITEM_NSID);
   const view = await repo.loadView();
   assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Local Oats');
+});
+
+test('local writes acknowledged while pull listings are in flight are protected by the baseline', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 1_700_000_000_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    CORN_KEY,
+    itemWire({
+      itemKey: CORN_KEY,
+      barcode: '96385074',
+      name: 'Old Corn',
+      updatedAt: 500
+    })
+  );
+  // Corn is written before pull starts (pending in the baseline snapshot).
+  assert.equal((await repo.updateItem(CORN_KEY, { name: 'Fresh Corn' })).ok, true);
+
+  const outbox = new Outbox({ store });
+  const sent: string[] = [];
+  const auth = { activeDid: ALICE } as unknown as AuthSessionService;
+  const flushTransport = {
+    putRecord: async (
+      _agent: SpaceAgentLike,
+      _spaceUri: string,
+      input: PutTransportRecordInput
+    ) => {
+      sent.push(input.recordKey);
+      return {
+        uri: `at://${ALICE}/${input.collection}/${input.recordKey}`,
+        cid: 'bafyfake'
+      };
+    },
+    deleteRecord: async (
+      _agent: SpaceAgentLike,
+      _spaceUri: string,
+      input: DeleteTransportRecordInput
+    ) => {
+      sent.push(input.recordKey);
+    }
+  } as unknown as SpaceTransport;
+  const flusher = createOutboxFlusher({ scope: prodAlice, outbox, transport: flushTransport, auth });
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Stale Server Corn',
+        updatedAt: 500
+      })
+    )
+  ]);
+  const originalListRecordPage = transport.listRecordPage.bind(transport);
+  let injected = false;
+  transport.listRecordPage = async (agent, spaceUri, options) => {
+    if (!injected) {
+      injected = true;
+      // Oats is written during the listing, then both local writes are flushed
+      // and acknowledged before pull reconciles against the stale listing.
+      assert.equal((await repo.updateItem(OATS_KEY, { name: 'Fresh Oats' })).ok, true);
+      const flushed = await flusher.flush();
+      assert.deepEqual(flushed, { acked: 2, failed: 0, stopped: null });
+    }
+    return originalListRecordPage(agent, spaceUri, options);
+  };
+
+  const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(summary.status, 'ok');
+  assert.equal(summary.protected, 2, 'both acknowledged local writes are protected');
+  assert.equal(summary.upserted, 0);
+  assert.equal(summary.deleted, 0);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(await outbox.list(prodAlice), []);
+
+  const cachedOats = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!)
+  );
+  assert.equal((cachedOats?.record as WireItemRecord).name, 'Fresh Oats');
+  const cachedCorn = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, CORN_KEY)))!)
+  );
+  assert.equal((cachedCorn?.record as WireItemRecord).name, 'Fresh Corn');
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Fresh Oats');
+  assert.equal(view.data.items.find((item) => item.id === CORN_KEY)?.name, 'Fresh Corn');
 });
 
 test('storage write failure rolls back staged cache changes and reports failed', async () => {
