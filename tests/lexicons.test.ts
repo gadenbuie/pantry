@@ -5,8 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  PANTRY_COLLECTIONS,
   PANTRY_NSIDS,
+  PANTRY_RECORD_COLLECTIONS,
   PANTRY_ITEM_NSID,
   PANTRY_MOVEMENT_NSID,
   PANTRY_SHOPPING_PICK_NSID,
@@ -121,12 +121,17 @@ test('lexicon NSIDs and space collections match shared record constants', () => 
   assert.equal(main.title, 'Pantry');
   assert.ok(typeof main.description === 'string' && main.description.length > 0);
   assert.deepEqual(main.collections, [
-    PANTRY_COLLECTIONS.item,
-    PANTRY_COLLECTIONS.movement,
-    PANTRY_COLLECTIONS.shoppingPick
+    PANTRY_RECORD_COLLECTIONS.item,
+    PANTRY_RECORD_COLLECTIONS.movement,
+    PANTRY_RECORD_COLLECTIONS.shoppingPick
   ]);
+  assert.deepEqual(Object.values(PANTRY_RECORD_COLLECTIONS).sort(), [...main.collections].sort());
   const collections = main.collections as string[];
-  assert.equal(collections.includes(PANTRY_COLLECTIONS.space), false, 'space type is not its own collection');
+  assert.equal(collections.includes(PANTRY_SPACE_NSID), false, 'space type is not its own collection');
+  assert.equal(
+    (Object.values(PANTRY_RECORD_COLLECTIONS) as string[]).includes(PANTRY_SPACE_NSID),
+    false
+  );
 });
 
 test('item lexicon aligns with shared item metadata and keeps evolving fields optional', () => {

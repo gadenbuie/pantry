@@ -12,15 +12,19 @@ export const PANTRY_NSIDS = {
   shoppingPick: PANTRY_SHOPPING_PICK_NSID
 } as const;
 
-export const PANTRY_COLLECTIONS = {
-  space: PANTRY_SPACE_NSID,
+/** Record collections declared by the Pantry Space type; excludes the space type NSID. */
+export const PANTRY_RECORD_COLLECTIONS = {
   item: PANTRY_ITEM_NSID,
   movement: PANTRY_MOVEMENT_NSID,
   shoppingPick: PANTRY_SHOPPING_PICK_NSID
 } as const;
 
+/** Backwards-compatible alias for the record collections. */
+export const PANTRY_COLLECTIONS = PANTRY_RECORD_COLLECTIONS;
+
 export type PantryNsid = (typeof PANTRY_NSIDS)[keyof typeof PANTRY_NSIDS];
-export type PantryCollection = (typeof PANTRY_COLLECTIONS)[keyof typeof PANTRY_COLLECTIONS];
+export type PantryCollection =
+  (typeof PANTRY_RECORD_COLLECTIONS)[keyof typeof PANTRY_RECORD_COLLECTIONS];
 
 /**
  * Repository coordinates for one authored record. A record's stable identity is

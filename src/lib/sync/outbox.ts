@@ -1,6 +1,6 @@
 import { assertRecordKey, isValidRecordKey } from '../shared/keys.ts';
 import {
-  PANTRY_COLLECTIONS,
+  PANTRY_RECORD_COLLECTIONS,
   type BatchMarkerRecord,
   type ItemMetadataRecord,
   type PantryCollection,
@@ -83,7 +83,7 @@ export type RetryDelayOptions = {
   maxDelayMs?: number;
 };
 
-const PANTRY_COLLECTION_VALUES = new Set<string>(Object.values(PANTRY_COLLECTIONS));
+const PANTRY_COLLECTION_VALUES = new Set<string>(Object.values(PANTRY_RECORD_COLLECTIONS));
 const TID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const MAX_TID_TIME = 0xffff_ffff_ffff;
 const MAX_TID_COUNTER = 0xfffff;

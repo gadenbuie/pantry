@@ -15,6 +15,7 @@ import type { ItemKey } from '../src/lib/shared/keys.ts';
 import {
   PANTRY_COLLECTIONS,
   PANTRY_NSIDS,
+  PANTRY_RECORD_COLLECTIONS,
   PANTRY_ITEM_NSID,
   PANTRY_MOVEMENT_NSID,
   PANTRY_SHOPPING_PICK_NSID,
@@ -65,7 +66,17 @@ test('NSID and collection constants use the accepted lexicon authority', () => {
     movement: PANTRY_MOVEMENT_NSID,
     shoppingPick: PANTRY_SHOPPING_PICK_NSID
   });
-  assert.deepEqual(PANTRY_COLLECTIONS, PANTRY_NSIDS);
+  assert.deepEqual(PANTRY_RECORD_COLLECTIONS, {
+    item: PANTRY_ITEM_NSID,
+    movement: PANTRY_MOVEMENT_NSID,
+    shoppingPick: PANTRY_SHOPPING_PICK_NSID
+  });
+  assert.deepEqual(PANTRY_COLLECTIONS, PANTRY_RECORD_COLLECTIONS);
+  assert.equal(
+    (Object.values(PANTRY_RECORD_COLLECTIONS) as string[]).includes(PANTRY_SPACE_NSID),
+    false,
+    'space is a type declaration, not a record collection'
+  );
 });
 
 test('barcoded item keys normalize barcodes and reject invalid or unsafe values', () => {

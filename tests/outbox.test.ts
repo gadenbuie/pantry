@@ -15,7 +15,8 @@ import {
   type OutboxEntry
 } from '../src/lib/sync/outbox.ts';
 import { barcodeItemKey, isValidRecordKey } from '../src/lib/shared/keys.ts';
-import { PANTRY_COLLECTIONS } from '../src/lib/shared/records.ts';
+import { PANTRY_COLLECTIONS, PANTRY_SPACE_NSID } from '../src/lib/shared/records.ts';
+import { isPantryCollection } from '../src/lib/sync/outbox.ts';
 
 const SPACE_A = 'at:space/did:plc:authority/xyz.grrrck.pantry.space/household';
 const SPACE_B = 'at:space/did:plc:authority/xyz.grrrck.pantry.space/cabin';
@@ -556,6 +557,40 @@ test('outbox rejects invalid scopes, operations, keys, authors, and corrupt pers
       record: validRecord
     }),
     /collection/i
+  );
+  assert.equal(isPantryCollection(PANTRY_SPACE_NSID), false, 'space NSID is not a record collection');
+  assert.equal(isPantryCollection(PANTRY_COLLECTIONS.item), true);
+  await assert.rejects(
+    () => outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_SPACE_NSID as never,
+      record: validRecord
+    }),
+    /collection/i
+  );
+  await assert.rejects(
+    () => outbox.enqueue(aliceProd, {
+      operation: 'delete',
+      collection: PANTRY_SPACE_NSID as never,
+      recordKey: OATS_KEY
+    }),
+    /collection/i
+  );
+  // Persisted entries targeting the space NSID are ignored as invalid.
+  await store.put(
+    outboxKey(aliceProd, 'space-entry'),
+    JSON.stringify({
+      version: 1,
+      id: 'space-entry',
+      operation: 'put',
+      collection: PANTRY_SPACE_NSID,
+      recordKey: OATS_KEY,
+      record: validRecord,
+      enqueuedAt: 50_000,
+      status: 'pending',
+      attempts: 0,
+      nextAttemptAt: 50_000
+    })
   );
   await assert.rejects(
     () => outbox.enqueue(aliceProd, {
