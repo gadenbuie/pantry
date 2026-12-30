@@ -64,6 +64,16 @@ Data lives in **browser localStorage on the device running the UI**, not on the 
 - Track work in kata (project `pantry`, bound by `.kata.toml`); follow `.agents/skills/seams-track/SKILL.md` and pass `--agent` to kata commands. Search before creating, keep one status source, and close only on evidence.
 - Respect `.gitignore`: never force-add a document it ignores. Run `npx @grrrck/seams check` to validate seams frontmatter, manifest, links, and index coverage.
 
+## Routing, review, and landing conventions (seams-route)
+
+For `/seams-route` runs in this repository, these operator preferences override the skill defaults:
+- **Model/tier mapping:** use the router's own model for every subagent. `low` uses low thinking/reasoning effort; `medium` uses high thinking. Do not switch models by tier unless the operator asks.
+- **No roborev:** this project does not use roborev. Select the `review-subagent.md` review protocol; never select the roborev review role files.
+- **Fresh same-tier reviews:** every review is done by a fresh agent using the work item's profile tier (no automatic one-tier reviewer bump). Container/epic landing reviews use the same model/tier mapping without escalating solely because it is a review.
+- **Leaf subtasks:** epic leaf subtasks get minimal, focused reviews of the task diff against its acceptance criteria and canon. Run only scoped, targeted tests for the changes made in that task; do not run the full suite during leaf work.
+- **Container and epic landings:** landing a container slice or an epic requires a complete review of the whole slice/epic diff and a complete test run: `npm run check`, `npm test`, `npm run build`, `npx @grrrck/seams check`, plus UI mobile/desktop sanity checks where applicable. Fix findings and rerun before landing.
+- **Landing and closure:** once the complete review and full checks pass, land the epic's integration branch on `main` and close the kata items with evidence (commit SHA, review result, and test commands/results). Containers land as one slice merge on the epic integration branch; the epic lands on `main` after all children land and full verification passes.
+
 ## Verification & commits
 
 ```bash
