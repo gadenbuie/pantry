@@ -24,6 +24,7 @@ export type IconName =
   | 'trash'
   | 'edit'
   | 'undo'
+  | 'refresh'
   | 'camera'
   | 'sparkles'
   | 'clock'
@@ -58,6 +59,7 @@ export const iconPaths: Record<IconName, string> = {
   trash: '<path d="M3 6h18M8 6V3h8v3M19 6l-1 15H6L5 6M10 11v6M14 11v6"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
   undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
+  refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 15"/><path d="M3 20v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 9"/><path d="M21 4v5h-5"/>',
   camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/>',
   sparkles: '<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3ZM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

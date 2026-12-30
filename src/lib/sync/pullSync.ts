@@ -396,12 +396,11 @@ async function readPendingOutboxCoordinates(
   const entries = await outbox.list(scope);
   const protectedCoordinates = new Set<string>();
   for (const entry of entries) {
-    // Only entries still expected to reach the transport protect local cache
-    // coordinates; permanently exhausted entries and expired final-attempt
-    // in-flight leases are dead and must not pin pull forever. Recoverable
-    // failures remain sendable (even after many attempts) and are reset by
-    // requeueRecoverable on recovery triggers.
-    if (!outbox.isSendable(entry)) continue;
+    // Any retained outbox entry means the local cache still holds an
+    // unacknowledged write. Pending, recoverable, permanently failed, and
+    // exhausted entries (plus expired final-attempt crash leases) all protect
+    // their coordinate until the entry is acknowledged or removed, so pull
+    // cannot silently prune local data that never reached the transport.
     protectedCoordinates.add(
       coordinateKey(scope.accountDid, entry.collection, entry.recordKey)
     );
@@ -429,13 +428,14 @@ function changedSinceBaseline(
  *   untouched while healthy pairs merge, reporting `partial`;
  * - records absent from a complete listing are removed from the cache, and
  *   cached records of writers reported removed are pruned;
- * - own coordinates with sendable outbox entries are never overwritten or
- *   deleted, so pull cannot erase unflushed local writes; permanently
- *   exhausted entries do not protect coordinates;
- * - the cache and sendable-outbox coordinate baseline are snapshotted before
+ * - own coordinates with any retained outbox entry (pending, recoverable,
+ *   permanently failed, or exhausted) are never overwritten or deleted, so
+ *   pull cannot erase unflushed local writes until they are acknowledged or
+ *   removed from the outbox;
+ * - the cache and protected-outbox coordinate baseline are snapshotted before
  *   network listings, and any coordinate whose cached payload changed since
- *   that baseline, or that had a pending outbox entry at baseline or reconcile
- *   time, is never overwritten or deleted. A local write that is flushed and
+ *   that baseline, or that had an outbox entry at baseline or reconcile time,
+ *   is never overwritten or deleted. A local write that is flushed and
  *   acknowledged while pull listings are in flight therefore cannot be erased
  *   by the stale listing;
  * - malformed listed records are skipped and reported, never cached, and a

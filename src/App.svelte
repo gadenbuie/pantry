@@ -1,5 +1,39 @@
 <script lang="ts">
-  import { pantry } from './lib/store';
+  import { onMount } from 'svelte';
+  import {
+    closeSettingsUiState,
+    consumeJoinInviteUiState,
+    launchStartupInvite,
+    openSettingsUiState,
+    openStartupInviteUiState,
+    setJoinOpenUiState,
+    type StartupInviteUiState
+  } from './lib/appStartup.ts';
+  import { createAppWiring } from './lib/appWiring.ts';
+  import { activePantry } from './lib/store';
+  import { activeRepository } from './lib/repository/activeRepository';
+  import {
+    getAppLaunchAuth,
+    startAppLaunchAuth,
+    type LaunchAuthHandle,
+    type LaunchAuthState
+  } from './lib/atproto/init';
+  import { createSpaceService, type CreatedSpace, type SpaceService } from './lib/atproto/space';
+  import type { AuthSessionService } from './lib/atproto/oauth';
+  import type { JoinApprovalContext } from './lib/atproto/invite';
+  import type { ActiveRepositoryStatus } from './lib/repository/activeRepository';
+  import {
+    createAppHouseholdSyncService,
+    createAppSyncTriggers,
+    createSharedSyncRuntime,
+    type AppSyncTriggers
+  } from './lib/sync/appTriggers';
+  import {
+    formatLastSync,
+    LOCAL_ONLY_HOUSEHOLD_SYNC,
+    type HouseholdSyncService,
+    type HouseholdSyncSnapshot
+  } from './lib/sync/status';
   import { scanQueue } from './lib/scanQueue';
   import { toasts } from './lib/toast';
   import type { ScanMode } from './lib/types';
@@ -17,14 +51,165 @@
   let scanMode: ScanMode | null = null;
   let selectedItemId: string | null = null;
   let settingsOpen = false;
+  let joinOpen = false;
+  let joinInviteHref: string | null = null;
   let shopMenuOpen = false;
   let pickingShopping = false;
   let manualAdd: { open: boolean; name: string } = { open: false, name: '' };
   let manualKey = 0;
 
+  let launchAuthHandle: LaunchAuthHandle | null = null;
+  let launchAuthReady: Promise<unknown> | null = null;
+  let authState: LaunchAuthState = {
+    phase: 'local-only',
+    source: null,
+    session: null,
+    error: null,
+    did: null
+  };
+  let authService: AuthSessionService | null = null;
+  let spaceService: SpaceService | null = null;
+  let syncStatus: ActiveRepositoryStatus = activeRepository.getStatus();
+  let appSyncTriggers: AppSyncTriggers | null = null;
+  let syncSnapshot: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
+
+  let syncService: HouseholdSyncService = activeRepository.createSyncService();
+  const seedService = activeRepository.seedService;
+  const leaveService = activeRepository.createLeaveService({
+    createNewSpace: async () => {
+      ensureSettingsServices();
+      if (!spaceService || !spaceAgent) {
+        throw new Error('Sign in to your AT Protocol account before creating a new household Space.');
+      }
+      return await spaceService.createSpace(spaceAgent, {});
+    }
+  });
+
+  $: sessionProfile = authState.phase === 'signed-in' ? authState.session : null;
+  $: spaceAgent =
+    sessionProfile && sessionProfile.hasPantryScope && authService
+      ? {
+          did: sessionProfile.did,
+          fetchHandler: (path: `/${string}`, init: RequestInit) => authService!.fetch(path, init)
+        }
+      : null;
+  $: sharedSpaceUri = syncStatus.mode === 'shared' ? syncStatus.spaceUri : null;
+  $: sharedSeedService = syncStatus.mode === 'shared' ? seedService : null;
+  $: sharedLeaveService = syncStatus.mode === 'shared' ? leaveService : null;
+  $: signInAccountDid =
+    syncStatus.accountDid ??
+    syncSnapshot.accountDid ??
+    authState.session?.did ??
+    authState.did;
+
+  function currentInviteUiState(): StartupInviteUiState {
+    return { settingsOpen, joinOpen, joinInviteHref };
+  }
+
+  function applyInviteUiState(next: StartupInviteUiState): void {
+    settingsOpen = next.settingsOpen;
+    joinOpen = next.joinOpen;
+    joinInviteHref = next.joinInviteHref;
+  }
+
+  function closeSettings(): void {
+    applyInviteUiState(closeSettingsUiState(currentInviteUiState()));
+  }
+
+  function handleJoinClosed(): void {
+    applyInviteUiState(setJoinOpenUiState(currentInviteUiState(), false));
+  }
+
+  function ensureSettingsServices(): AuthSessionService {
+    if (!authService) {
+      const handle = launchAuthHandle ?? getAppLaunchAuth() ?? startAppLaunchAuth();
+      launchAuthHandle = handle;
+      authService = handle.getService();
+    }
+    if (!spaceService) spaceService = createSpaceService();
+    return authService;
+  }
+
+  const appWiring = createAppWiring({
+    repository: activeRepository,
+    getLaunchAuthHandle: () => launchAuthHandle,
+    getAuthService: () => authService,
+    ensureAuthService: () => ensureSettingsServices(),
+    getSyncSnapshot: () => syncSnapshot,
+    getAuthState: () => authState
+  });
+
+  onMount(() => {
+    const initialHref = typeof window !== 'undefined' ? window.location.href : null;
+    const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
+    launchAuthHandle = handle;
+    launchAuthReady = handle.ready;
+    launchStartupInvite({
+      locationHref: initialHref,
+      handle,
+      replaceUrl: (url) => {
+        if (typeof window !== 'undefined') window.history.replaceState(null, '', url);
+      },
+      open: (plan) => {
+        ensureSettingsServices();
+        applyInviteUiState(openStartupInviteUiState(currentInviteUiState(), plan));
+      }
+    });
+    appSyncTriggers = createAppSyncTriggers({
+      repository: activeRepository,
+      createRuntime: ({ scope, repository }) => {
+        const store = activeRepository.getSharedStore();
+        if (!store) return null;
+        return createSharedSyncRuntime({
+          scope,
+          repository,
+          store,
+          auth: handle.getService()
+        });
+      }
+    });
+    syncService = createAppHouseholdSyncService({
+      triggers: appSyncTriggers,
+      connect: () => handleConnectSync()
+    });
+    syncSnapshot = appSyncTriggers.getSnapshot();
+    const unsubscribeSnapshot = appSyncTriggers.subscribe((snapshot) => {
+      syncSnapshot = snapshot;
+    });
+    const unsubscribeAuth = handle.subscribe((state) => {
+      authState = state;
+      void appWiring.applyAuthState(state);
+    });
+    const unsubscribeStatus = activeRepository.status.subscribe((status) => {
+      syncStatus = status;
+    });
+    const handleOnline = () => {
+      void appWiring.retryFailedRestore();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      unsubscribeAuth();
+      unsubscribeStatus();
+      unsubscribeSnapshot();
+      appSyncTriggers?.dispose();
+      appSyncTriggers = null;
+    };
+  });
+
+  async function handleRefreshSync(): Promise<HouseholdSyncSnapshot> {
+    await appSyncTriggers?.refreshNow();
+    return appSyncTriggers?.getSnapshot() ?? syncSnapshot;
+  }
+
+  function openSettings() {
+    ensureSettingsServices();
+    applyInviteUiState(openSettingsUiState(currentInviteUiState()));
+  }
+
   function startScan(mode: ScanMode) {
     selectedItemId = null;
-    settingsOpen = false;
+    closeSettings();
     shopMenuOpen = false;
     manualAdd = { open: false, name: '' };
     scanMode = mode;
@@ -44,9 +229,37 @@
     manualAdd = { open: true, name };
   }
 
-  function loadDemo() {
-    pantry.loadDemo();
-    toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime from Settings.' }, 3500);
+  async function loadDemo() {
+    try {
+      await activePantry.loadDemo();
+      toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime from Settings.' }, 3500);
+    } catch {
+      toasts.push({
+        text: 'Could not load sample pantry',
+        detail: 'Sample data is only available in local-only mode right now.'
+      });
+    }
+  }
+
+  async function handleConnectSync() {
+    await appWiring.connectSync();
+  }
+
+  async function handleSignInSync(identifier: string) {
+    await appWiring.signIn(identifier);
+  }
+
+  async function handleSpaceCreated(space: CreatedSpace) {
+    await appWiring.onSpaceCreated(space);
+  }
+
+  async function handleJoinApproved(context: JoinApprovalContext) {
+    applyInviteUiState(consumeJoinInviteUiState(currentInviteUiState()));
+    await appWiring.onJoinApproved(context);
+  }
+
+  async function handleSignOut() {
+    await appWiring.signOut();
   }
 
   function handleManualSaved(text: string, detail: string | undefined, undoMovementId: string | undefined) {
@@ -86,12 +299,22 @@
     </div>
 
     <div class="side-bottom">
-      <button type="button" class="side-settings" on:click={() => (settingsOpen = true)}>
+      <button type="button" class="side-settings" on:click={openSettings}>
         <Icon name="settings" size={19} /><span>Settings & backup</span>
       </button>
       <div class="local-card">
         <span class="status-dot-green"></span>
-        <p><strong>Saved on this device</strong><br />Works offline · No account</p>
+        {#if syncSnapshot.mode === 'shared'}
+          {#if syncSnapshot.errorKind || syncSnapshot.error || (syncSnapshot.failedOutboxCount ?? 0) > 0}
+            <p><strong>Household sync issue</strong><br />Changes stay queued · Works offline</p>
+          {:else}
+            <p><strong>Household sync on</strong><br />Saved offline · {formatLastSync(syncSnapshot.lastSyncAt)}</p>
+          {/if}
+        {:else if syncSnapshot.mode === 'signed-out'}
+          <p><strong>Local-only fallback</strong><br />Works offline · Sign in to sync</p>
+        {:else}
+          <p><strong>Saved on this device</strong><br />Works offline · No account</p>
+        {/if}
       </div>
     </div>
   </aside>
@@ -102,7 +325,7 @@
         onStartScan={startScan}
         onManualAdd={openManual}
         onOpenItem={(id) => (selectedItemId = id)}
-        onOpenSettings={() => (settingsOpen = true)}
+        onOpenSettings={openSettings}
         onLoadDemo={loadDemo}
         bind:pickMode={pickingShopping}
       />
@@ -176,13 +399,35 @@
 
 {#if settingsOpen}
   <SettingsSheet
-    onClose={() => (settingsOpen = false)}
+    onClose={closeSettings}
     onOpenInsights={() => {
-      settingsOpen = false;
+      closeSettings();
       pickingShopping = false;
       view = 'insights';
       window.scrollTo({ top: 0 });
     }}
+    syncMode={syncStatus.mode}
+    {syncService}
+    onConnectSync={handleConnectSync}
+    onSignIn={handleSignInSync}
+    {signInAccountDid}
+    onRefreshSync={handleRefreshSync}
+    {spaceService}
+    {spaceAgent}
+    spaceUri={sharedSpaceUri}
+    {authService}
+    authReady={launchAuthReady}
+    onSpaceCreated={handleSpaceCreated}
+    onJoinApproved={handleJoinApproved}
+    onJoinClosed={handleJoinClosed}
+    onMembersChanged={async () => {
+      await activeRepository.refresh();
+    }}
+    seedService={sharedSeedService}
+    leaveService={sharedLeaveService}
+    onSignOut={handleSignOut}
+    bind:joinOpen
+    {joinInviteHref}
   />
 {/if}
 

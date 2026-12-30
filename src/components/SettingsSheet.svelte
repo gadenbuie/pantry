@@ -1,19 +1,76 @@
 <script lang="ts">
-  import { pantry, sanitizeData } from '../lib/store';
+  import { activePantry, pantry, sanitizeData } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
-  import { shoppingList } from '../lib/shoppingList';
-  import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
+  import { activeShoppingList } from '../lib/shoppingList';
+  import { DATA_PROFILE } from '../lib/profile';
+  import { describeSettingsCopy } from '../lib/settingsCopy.ts';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
+  import HouseholdSyncSection from './HouseholdSyncSection.svelte';
+  import type {
+    HouseholdSyncMode,
+    HouseholdSyncService,
+    HouseholdSyncSnapshot
+  } from '../lib/sync/status';
+  import type {
+    CreatedSpace,
+    SpaceAgentLike,
+    SpaceService
+  } from '../lib/atproto/space';
+  import type { AuthSessionService } from '../lib/atproto/oauth.ts';
+  import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
+  import type { SeedSource } from '../lib/sync/seed';
+  import type { SeedChoiceService } from '../lib/sync/seedChoice';
+  import type { JsonDownloader, LeaveSyncService } from '../lib/sync/exitUi';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
+  // Optional household sync wiring; absent props keep Settings inert local-only.
+  export let syncMode: HouseholdSyncMode = 'local-only';
+  export let syncService: HouseholdSyncService | null = null;
+  export let syncSnapshot: HouseholdSyncSnapshot | null = null;
+  export let onConnectSync: (() => void | Promise<void>) | null = null;
+  export let onSignIn: ((identifier: string) => void | Promise<void>) | null = null;
+  export let signInAccountDid: string | null = null;
+  export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
+  // Optional authority Space flow wiring; absent props render the inert placeholder.
+  export let spaceService: SpaceService | null = null;
+  export let spaceAgent: SpaceAgentLike | null = null;
+  export let spaceUri: string | null = null;
+  export let spaceOnline: boolean | null = null;
+  export let inviteBaseUrl: string | null = null;
+  export let onSpaceCreated: ((space: CreatedSpace) => void | Promise<void>) | null = null;
+  export let onMembersChanged: (() => void | Promise<void>) | null = null;
+  // Optional member join flow wiring; absent props keep the join trigger inert.
+  export let authService: AuthSessionService | null = null;
+  export let authReady: Promise<unknown> | null = null;
+  export let joinOpen = false;
+  export let joinInviteHref: string | null = null;
+  export let joinCheckApproval: JoinApprovalCheck | null = null;
+  export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  export let onJoinClosed: (() => void) | null = null;
+  // Optional seed/merge choice wiring; absent service leaves the dialog inert.
+  export let seedService: SeedChoiceService | null = null;
+  export let seedLocalItems: SeedSource | null = null;
+  export let seedOnline: boolean | null = null;
+  export let seedOperationId: string | null = null;
+  export let seedOpen = false;
+  // Optional leave/sign-out exit wiring; absent props keep the exit flow inert.
+  export let leaveService: LeaveSyncService | null = null;
+  export let onSignOut: (() => void | Promise<void>) | null = null;
+  export let leavePdsHost: string | null = null;
+  export let leaveDownload: JsonDownloader | null = null;
+  export let reseedOperationId: string | null = null;
+  export let leaveOpen = false;
   let importInput: HTMLInputElement;
   let confirmClear = false;
+  $: sharedMode = syncMode === 'shared';
+  $: origin = typeof window !== 'undefined' ? window.location.origin : '';
+  $: copy = describeSettingsCopy({ sharedMode, dataProfile: DATA_PROFILE, origin, spaceUri });
 
   function exportData() {
-    const snapshot = JSON.parse(JSON.stringify($pantry));
+    const snapshot = JSON.parse(JSON.stringify($activePantry));
     snapshot.exportedAt = new Date().toISOString();
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -33,8 +90,14 @@
     try {
       const parsed = sanitizeData(JSON.parse(await file.text()));
       if (!parsed) throw new Error('Invalid pantry file');
-      pantry.replaceData(parsed);
-      toasts.push({ text: `Imported ${parsed.items.length} pantry items` }, 3000);
+      await activePantry.importData(parsed);
+      toasts.push(
+        {
+          text: copy.importSuccessTitle(parsed.items.length),
+          ...(copy.importSuccessDetail ? { detail: copy.importSuccessDetail } : {})
+        },
+        sharedMode ? 4200 : 3000
+      );
       onClose();
     } catch {
       toasts.push({ text: "Couldn't import that file", detail: 'Choose a Pantry JSON backup.' });
@@ -43,22 +106,30 @@
     }
   }
 
-  function loadDemo() {
-    pantry.loadDemo();
-    toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime in Settings.' });
-    onClose();
+  async function loadDemo() {
+    try {
+      await activePantry.loadDemo();
+      toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime in Settings.' });
+      onClose();
+    } catch {
+      toasts.push({ text: 'Could not load sample pantry' }, 2600);
+    }
   }
 
-  function clearAll() {
-    pantry.replaceData({ version: 1, items: [], movements: [] });
-    scanQueue.clear();
-    shoppingList.clear();
-    toasts.push({ text: 'Pantry, scan queue, and shopping list cleared' });
-    onClose();
+  async function clearAll() {
+    try {
+      await activePantry.replaceData({ version: 1, items: [], movements: [] });
+      scanQueue.clear();
+      await activeShoppingList.clear();
+      toasts.push({ text: 'Pantry, scan queue, and shopping list cleared' });
+      onClose();
+    } catch {
+      toasts.push({ text: 'Could not clear pantry data' }, 2600);
+    }
   }
 </script>
 
-<Sheet title="Pantry settings" subtitle="Your data lives on this device and works offline" onClose={onClose}>
+<Sheet title="Pantry settings" subtitle={copy.subtitle} onClose={onClose}>
   <button type="button" class="insights-entry" on:click={onOpenInsights}>
     <span class="insights-entry-icon"><Icon name="chart" size={20} /></span>
     <span class="insights-entry-copy">
@@ -74,11 +145,14 @@
       <span>{DATA_PROFILE === 'dev' ? 'DEV PROFILE' : 'PROD PROFILE'}</span>
     </div>
     <dl>
-      <div><dt>Stored in</dt><dd>This browser, on this device</dd></div>
-      <div><dt>Origin</dt><dd>{typeof window !== 'undefined' ? window.location.origin : ''}</dd></div>
-      <div><dt>Storage key</dt><dd>{STORAGE_KEYS.data}</dd></div>
+      <div><dt>Stored in</dt><dd>{copy.storedIn}</dd></div>
+      <div><dt>Origin</dt><dd>{origin}</dd></div>
+      {#if sharedMode && spaceUri}
+        <div><dt>Space</dt><dd>{spaceUri}</dd></div>
+      {/if}
+      <div><dt>{copy.storageKeyLabel}</dt><dd>{copy.storageKeyValue}</dd></div>
     </dl>
-    <p>Dev and personal data have separate keys and separate fixed ports (5174 vs 8443). Using a different IP address, hostname, or port creates a different browser origin with its own localStorage.</p>
+    <p>{copy.storageNote}</p>
     {#if typeof window !== 'undefined' && window.location.protocol === 'https:' && (window.location.port === '8443' || window.location.port === '5174')}
       <a class="cert-link" href="/lan-root-ca.crt">Download local root certificate</a>
     {/if}
@@ -87,52 +161,88 @@
   <div class="privacy-card">
     <div class="privacy-icon"><Icon name="archive" size={21} /></div>
     <div>
-      <strong>Private by default</strong>
-      <p>Quantities and history stay in this browser's local storage. Only barcode numbers and product searches are sent to product lookup services.</p>
+      <strong>{copy.privacyTitle}</strong>
+      <p>{copy.privacyNote}</p>
     </div>
   </div>
 
+  <HouseholdSyncSection
+    service={syncService}
+    snapshot={syncSnapshot}
+    onConnect={onConnectSync}
+    {onSignIn}
+    {signInAccountDid}
+    onRefresh={onRefreshSync}
+    {spaceService}
+    {spaceAgent}
+    {spaceUri}
+    {spaceOnline}
+    {inviteBaseUrl}
+    {onSpaceCreated}
+    {onMembersChanged}
+    {authService}
+    {authReady}
+    bind:joinOpen
+    {joinInviteHref}
+    {joinCheckApproval}
+    {onJoinApproved}
+    {onJoinClosed}
+    {seedService}
+    seedLocalItems={seedLocalItems ?? $pantry}
+    {seedOnline}
+    {seedOperationId}
+    bind:seedOpen
+    {leaveService}
+    {onSignOut}
+    {leavePdsHost}
+    {leaveDownload}
+    {reseedOperationId}
+    bind:leaveOpen
+  />
+
   <h3>Backup & restore</h3>
-  <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>
+  <p class="section-note">{copy.backupNote}</p>
   <div class="button-stack">
     <button type="button" class="setting-action" on:click={exportData}>
       <Icon name="download" size={20} />
-      <span><strong>Export backup</strong><small>Download pantry and history as JSON</small></span>
+      <span><strong>Export backup</strong><small>{copy.exportDetail}</small></span>
       <Icon name="chevron-right" size={18} />
     </button>
     <button type="button" class="setting-action" on:click={() => importInput.click()}>
       <Icon name="upload" size={20} />
-      <span><strong>Import backup</strong><small>Replaces what's currently saved here</small></span>
+      <span><strong>{copy.importLabel}</strong><small>{copy.importDetail}</small></span>
       <Icon name="chevron-right" size={18} />
     </button>
     <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
   </div>
 
-  <h3 class="spaced">Try or reset</h3>
-  <div class="button-stack">
-    {#if $pantry.items.length === 0}
-      <button type="button" class="setting-action" on:click={loadDemo}>
-        <Icon name="sparkles" size={20} />
-        <span><strong>Load sample pantry</strong><small>Explore the app with realistic example data</small></span>
-        <Icon name="chevron-right" size={18} />
-      </button>
-    {/if}
-    {#if confirmClear}
-      <div class="clear-confirm">
-        <strong>Clear pantry data and pending scans?</strong>
-        <span>This cannot be undone unless you have a backup.</span>
-        <div>
-          <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
-          <button type="button" class="danger-btn small" on:click={clearAll}>Clear everything</button>
+  {#if !sharedMode}
+    <h3 class="spaced">Try or reset</h3>
+    <div class="button-stack">
+      {#if $activePantry.items.length === 0}
+        <button type="button" class="setting-action" on:click={() => void loadDemo()}>
+          <Icon name="sparkles" size={20} />
+          <span><strong>Load sample pantry</strong><small>Explore the app with realistic example data</small></span>
+          <Icon name="chevron-right" size={18} />
+        </button>
+      {/if}
+      {#if confirmClear}
+        <div class="clear-confirm">
+          <strong>Clear pantry data and pending scans?</strong>
+          <span>This cannot be undone unless you have a backup.</span>
+          <div>
+            <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
+            <button type="button" class="danger-btn small" on:click={() => void clearAll()}>Clear everything</button>
+          </div>
         </div>
-      </div>
-    {:else if $pantry.items.length > 0 || $scanQueue.items.length > 0}
-      <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
-        <Icon name="trash" size={20} />
-        <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>
-      </button>
-    {/if}
-  </div>
+      {:else if $activePantry.items.length > 0 || $scanQueue.items.length > 0}
+        <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
+          <Icon name="trash" size={20} />
+          <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <p class="footer-note">Product data © Open Food Facts contributors and sibling Open* Facts projects (ODbL). Product images © their respective owners (CC BY-SA). Not affiliated with any brand.</p>
 </Sheet>

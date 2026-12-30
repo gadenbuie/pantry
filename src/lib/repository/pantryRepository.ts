@@ -13,7 +13,9 @@ export type RepositoryErrorCode =
   | 'conflict'
   | 'storage'
   | 'unavailable'
-  | 'unsupported';
+  | 'unsupported'
+  | 'auth'
+  | 'transient';
 
 export type RepositoryError = {
   code: RepositoryErrorCode;
