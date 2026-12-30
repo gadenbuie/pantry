@@ -16,7 +16,7 @@ Canon records the project's intent and rules and changes only with the operator'
 ## Design overviews
 
 - [Design overviews index](./overviews/index.md) — maintained explanations of the current system.
-- [AT Protocol shared pantry sync (in progress)](./overviews/atproto-sync.md) — design contract and current status for the optional shared household pantry on AT Protocol Spaces: records, deterministic fold/undo, offline outbox, OAuth/invites, active repository mode switching, sync triggers, privacy, backup/exit, and lexicon/origin authority; active mode switching and UI wiring are current behavior, while live network sync triggers/flusher/pull and PDS verification remain planned.
+- [AT Protocol shared pantry sync (in progress)](./overviews/atproto-sync.md) — design contract and current status for the optional shared household pantry on AT Protocol Spaces: records, deterministic fold/undo, offline outbox, OAuth/invites, active repository mode switching, foreground sync triggers/flusher/pull wiring, privacy, backup/exit, and lexicon/origin authority; active mode switching, UI wiring, and shared-mode foreground sync triggers are current behavior, while live PDS verification remains planned.
 
 ## Related context
 

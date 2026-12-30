@@ -13,6 +13,19 @@
   import type { AuthSessionService } from './lib/atproto/oauth';
   import type { JoinApprovalContext } from './lib/atproto/invite';
   import type { ActiveRepositoryStatus } from './lib/repository/activeRepository';
+  import {
+    createAppHouseholdSyncService,
+    createAppSyncTriggers,
+    createSharedSyncRuntime,
+    recoverSharedSyncAuth,
+    type AppSyncTriggers
+  } from './lib/sync/appTriggers';
+  import {
+    formatLastSync,
+    LOCAL_ONLY_HOUSEHOLD_SYNC,
+    type HouseholdSyncService,
+    type HouseholdSyncSnapshot
+  } from './lib/sync/status';
   import { scanQueue } from './lib/scanQueue';
   import { toasts } from './lib/toast';
   import type { ScanMode } from './lib/types';
@@ -46,8 +59,10 @@
   let authService: AuthSessionService | null = null;
   let spaceService: SpaceService | null = null;
   let syncStatus: ActiveRepositoryStatus = activeRepository.getStatus();
+  let appSyncTriggers: AppSyncTriggers | null = null;
+  let syncSnapshot: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
 
-  const syncService = activeRepository.createSyncService();
+  let syncService: HouseholdSyncService = activeRepository.createSyncService();
   const seedService = activeRepository.seedService;
   const leaveService = activeRepository.createLeaveService();
 
@@ -66,6 +81,27 @@
   onMount(() => {
     const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
     launchAuthHandle = handle;
+    appSyncTriggers = createAppSyncTriggers({
+      repository: activeRepository,
+      createRuntime: ({ scope, repository }) => {
+        const store = activeRepository.getSharedStore();
+        if (!store) return null;
+        return createSharedSyncRuntime({
+          scope,
+          repository,
+          store,
+          auth: handle.getService()
+        });
+      }
+    });
+    syncService = createAppHouseholdSyncService({
+      triggers: appSyncTriggers,
+      connect: () => handleConnectSync()
+    });
+    syncSnapshot = appSyncTriggers.getSnapshot();
+    const unsubscribeSnapshot = appSyncTriggers.subscribe((snapshot) => {
+      syncSnapshot = snapshot;
+    });
     const unsubscribeAuth = handle.subscribe((state) => {
       authState = state;
       void activeRepository.applyLaunchAuthState(state);
@@ -76,8 +112,16 @@
     return () => {
       unsubscribeAuth();
       unsubscribeStatus();
+      unsubscribeSnapshot();
+      appSyncTriggers?.dispose();
+      appSyncTriggers = null;
     };
   });
+
+  async function handleRefreshSync(): Promise<HouseholdSyncSnapshot> {
+    await appSyncTriggers?.refreshNow();
+    return appSyncTriggers?.getSnapshot() ?? syncSnapshot;
+  }
 
   function ensureSettingsServices(): void {
     if (!authService) {
@@ -129,6 +173,24 @@
 
   async function handleConnectSync() {
     if (syncStatus.mode === 'shared') {
+      if (syncSnapshot.errorKind === 'auth' || syncStatus.errorKind === 'auth') {
+        ensureSettingsServices();
+        const recoveryService = authService;
+        if (!recoveryService) {
+          throw new Error('Household sync is not ready on this device yet.');
+        }
+        await recoverSharedSyncAuth({
+          repository: activeRepository,
+          auth: recoveryService,
+          accountDid:
+            syncStatus.accountDid ??
+            syncSnapshot.accountDid ??
+            authState.session?.did ??
+            authState.did,
+          clearSavedAuth: () => clearSavedAuthDid()
+        });
+        return;
+      }
       await activeRepository.refresh();
       return;
     }
@@ -228,9 +290,13 @@
       </button>
       <div class="local-card">
         <span class="status-dot-green"></span>
-        {#if syncStatus.mode === 'shared'}
-          <p><strong>Household sync on</strong><br />Saved offline · Shared Space</p>
-        {:else if syncStatus.mode === 'signed-out'}
+        {#if syncSnapshot.mode === 'shared'}
+          {#if syncSnapshot.errorKind || syncSnapshot.error}
+            <p><strong>Household sync issue</strong><br />Changes stay queued · Works offline</p>
+          {:else}
+            <p><strong>Household sync on</strong><br />Saved offline · {formatLastSync(syncSnapshot.lastSyncAt)}</p>
+          {/if}
+        {:else if syncSnapshot.mode === 'signed-out'}
           <p><strong>Local-only fallback</strong><br />Works offline · Sign in to sync</p>
         {:else}
           <p><strong>Saved on this device</strong><br />Works offline · No account</p>
@@ -328,6 +394,7 @@
     }}
     {syncService}
     onConnectSync={handleConnectSync}
+    onRefreshSync={handleRefreshSync}
     {spaceService}
     {spaceAgent}
     spaceUri={sharedSpaceUri}
