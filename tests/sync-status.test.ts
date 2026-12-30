@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   LOCAL_ONLY_HOUSEHOLD_SYNC,
+  countFailedOutboxEntries,
   countPendingOutboxEntries,
   describeHouseholdSyncStatus,
+  failedOutboxLabel,
   formatLastSync,
   isHouseholdSyncSnapshot,
   pendingOutboxLabel,
@@ -301,6 +303,52 @@ test('countPendingOutboxEntries counts sendable entries only', () => {
   assert.equal(countPendingOutboxEntries([], NOW), 0);
 });
 
+test('countFailedOutboxEntries separates permanent failures from sendable pending entries', () => {
+  const entries: EntryShape[] = [
+    entry({ status: 'pending' }),
+    entry({ status: 'in_flight', attempts: 1, inFlightUntil: NOW + 5_000 }),
+    entry({ status: 'failed', attempts: 2, recoverable: true }),
+    entry({ status: 'failed', attempts: 2 }),
+    entry({ status: 'failed', attempts: 5, exhausted: true }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW - 1 }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW + 5_000 })
+  ];
+  assert.equal(countPendingOutboxEntries(entries, NOW), 5);
+  assert.equal(countFailedOutboxEntries(entries, NOW), 3);
+  assert.equal(countFailedOutboxEntries([], NOW), 0);
+});
+
+test('shared status surfaces failed outbox count separately and as an error even without an errorKind', () => {
+  const view = describeHouseholdSyncStatus(
+    {
+      mode: 'shared',
+      online: true,
+      accountDid: 'did:plc:alice',
+      pendingOutboxCount: 0,
+      failedOutboxCount: 2
+    },
+    NOW
+  );
+  assert.equal(view.badge, 'Sync issue');
+  assert.equal(view.tone, 'error');
+  assert.match(view.headline, /Some changes didn’t sync/);
+  assert.match(view.detail, /need attention/i);
+  assert.equal(view.pendingLabel, '0 changes');
+  assert.equal(view.failedOutboxCount, 2);
+  assert.equal(view.hasFailedOutbox, true);
+  assert.equal(view.failedLabel, '2 changes need attention');
+  assert.equal(view.needsSignIn, false);
+  assert.equal(view.canRefresh, true);
+
+  const pendingView = describeHouseholdSyncStatus(
+    { mode: 'shared', online: true, pendingOutboxCount: 1, failedOutboxCount: 0 },
+    NOW
+  );
+  assert.equal(pendingView.badge, 'Connected');
+  assert.equal(pendingView.hasFailedOutbox, false);
+  assert.equal(pendingView.failedLabel, '0 changes');
+});
+
 test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(pendingOutboxLabel(0), '0 changes');
   assert.equal(pendingOutboxLabel(1), '1 change');
@@ -308,6 +356,9 @@ test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(pendingOutboxLabel(-3), '0 changes');
   assert.equal(pendingOutboxLabel(Number.NaN), '0 changes');
   assert.equal(pendingOutboxLabel(2.9), '2 changes');
+  assert.equal(failedOutboxLabel(0), '0 changes');
+  assert.equal(failedOutboxLabel(1), '1 change needs attention');
+  assert.equal(failedOutboxLabel(3), '3 changes need attention');
 });
 
 test('formatLastSync handles missing, recent, and older timestamps deterministically', () => {

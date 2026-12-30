@@ -6,6 +6,7 @@ import type { SpaceAgentLike, SpaceTransport } from '../atproto/transport.ts';
 import { scanQueue } from '../scanQueue.ts';
 import type { SharedPantryView } from '../shared/view.ts';
 import {
+  countFailedOutboxEntries,
   countPendingOutboxEntries,
   type HouseholdSyncErrorKind,
   type HouseholdSyncMode,
@@ -83,6 +84,7 @@ export interface ActiveRepositoryStatus extends HouseholdSyncSnapshot {
   errorSource: string | null;
   lastSyncAt: number | null;
   pendingOutboxCount: number;
+  failedOutboxCount: number;
 }
 
 export interface ActivePantryRepository {
@@ -345,6 +347,7 @@ export function createActiveRepository(
   let errorSource: string | null = null;
   let busy = false;
   let pendingOutboxCount = 0;
+  let failedOutboxCount = 0;
   let activeToken = 0;
 
   const initialData = localPantry.load();
@@ -361,7 +364,8 @@ export function createActiveRepository(
     error: null,
     errorSource: null,
     lastSyncAt: null,
-    pendingOutboxCount: 0
+    pendingOutboxCount: 0,
+    failedOutboxCount: 0
   });
 
   let active: ActivePantryState = { kind: 'local' };
@@ -388,7 +392,8 @@ export function createActiveRepository(
         error,
         errorSource,
         lastSyncAt: null,
-        pendingOutboxCount
+        pendingOutboxCount,
+        failedOutboxCount
       });
       return;
     }
@@ -403,7 +408,8 @@ export function createActiveRepository(
       error,
       errorSource,
       lastSyncAt: null,
-      pendingOutboxCount
+      pendingOutboxCount,
+      failedOutboxCount
     });
   }
 
@@ -425,6 +431,7 @@ export function createActiveRepository(
         return;
       }
       pendingOutboxCount = countPendingOutboxEntries(entries);
+      failedOutboxCount = countFailedOutboxEntries(entries);
       publishStatus();
     } catch {
       // Leave the last known count if the outbox cannot be read right now.
@@ -445,6 +452,7 @@ export function createActiveRepository(
     active = { kind: 'local' };
     busy = false;
     pendingOutboxCount = 0;
+    failedOutboxCount = 0;
     dataStore.set(localPantry.load());
     shoppingStore.set(localShopping.load());
     publishStatus();
@@ -529,6 +537,7 @@ export function createActiveRepository(
     dataStore.set(emptyData());
     shoppingStore.set([]);
     pendingOutboxCount = 0;
+    failedOutboxCount = 0;
     busy = true;
     errorKind = null;
     error = null;
@@ -556,6 +565,7 @@ export function createActiveRepository(
       try {
         const entries = await outbox.list(scope);
         pendingOutboxCount = countPendingOutboxEntries(entries);
+        failedOutboxCount = countFailedOutboxEntries(entries);
       } catch {
         // Keep the zero count for an unreadable outbox; writes still work.
       }

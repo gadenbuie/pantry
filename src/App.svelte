@@ -299,7 +299,7 @@
       <div class="local-card">
         <span class="status-dot-green"></span>
         {#if syncSnapshot.mode === 'shared'}
-          {#if syncSnapshot.errorKind || syncSnapshot.error}
+          {#if syncSnapshot.errorKind || syncSnapshot.error || (syncSnapshot.failedOutboxCount ?? 0) > 0}
             <p><strong>Household sync issue</strong><br />Changes stay queued · Works offline</p>
           {:else}
             <p><strong>Household sync on</strong><br />Saved offline · {formatLastSync(syncSnapshot.lastSyncAt)}</p>

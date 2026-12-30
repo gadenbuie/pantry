@@ -312,6 +312,12 @@
           <dt>Waiting to sync</dt>
           <dd>{view.pendingLabel}</dd>
         </div>
+        {#if view.hasFailedOutbox}
+          <div>
+            <dt>Needs attention</dt>
+            <dd>{view.failedLabel}</dd>
+          </div>
+        {/if}
       </dl>
 
       {#if current.error && view.tone === 'error'}
