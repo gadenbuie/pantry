@@ -168,6 +168,117 @@ test('missing and corrupted JSON values resolve safely', async () => {
   assert.equal(await getJson(store, key), undefined);
 });
 
+function createFakeDatabase() {
+  const values = new Map<string, string>();
+  const db = {
+    objectStoreNames: { contains: () => true },
+    close: () => {},
+    transaction: () => {
+      const store = {
+        get: (key: string) => {
+          const request: { result?: unknown; onsuccess?: () => void } = {};
+          queueMicrotask(() => {
+            request.result = values.get(key);
+            request.onsuccess?.();
+          });
+          return request;
+        },
+        put: (value: string, key: string) => {
+          values.set(key, value);
+          return {};
+        },
+        delete: (key: string) => {
+          values.delete(key);
+          return {};
+        },
+        getAllKeys: () => {
+          const request: { result?: unknown; onsuccess?: () => void } = {};
+          queueMicrotask(() => {
+            request.result = [...values.keys()];
+            request.onsuccess?.();
+          });
+          return request;
+        }
+      };
+      const tx = {
+        oncomplete: undefined as (() => void) | undefined,
+        abort: () => {},
+        objectStore: () => store
+      };
+      queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()));
+      return tx as unknown as IDBTransaction;
+    }
+  };
+  return db as unknown as IDBDatabase;
+}
+
+test('IndexedDB adapter retries opening after a synchronous open failure', async () => {
+  const db = createFakeDatabase();
+  let openCalls = 0;
+  const factory = {
+    open: () => {
+      openCalls += 1;
+      if (openCalls === 1) throw new Error('transient open failure');
+      const request: { result?: IDBDatabase; onsuccess?: () => void } = {};
+      queueMicrotask(() => {
+        request.result = db;
+        request.onsuccess?.();
+      });
+      return request;
+    }
+  } as unknown as IDBFactory;
+
+  const adapter = new IndexedDbKeyValueStore({ factory });
+  await assert.rejects(() => adapter.get('key'), /transient open failure/);
+  assert.equal(openCalls, 1);
+
+  await adapter.put('key', 'value');
+  assert.equal(await adapter.get('key'), 'value');
+  assert.equal(openCalls, 2);
+});
+
+test('IndexedDB adapter closes a connection that succeeds after a blocked open', async () => {
+  const db = createFakeDatabase();
+  let openCalls = 0;
+  let lateConnectionClosed = false;
+  const factory = {
+    open: () => {
+      openCalls += 1;
+      const request: {
+        result?: IDBDatabase;
+        onblocked?: () => void;
+        onsuccess?: () => void;
+      } = {};
+      if (openCalls === 1) {
+        queueMicrotask(() => {
+          request.onblocked?.();
+          queueMicrotask(() => {
+            request.result = { close: () => (lateConnectionClosed = true) } as unknown as IDBDatabase;
+            request.onsuccess?.();
+          });
+        });
+      } else {
+        queueMicrotask(() => {
+          request.result = db;
+          request.onsuccess?.();
+        });
+      }
+      return request;
+    }
+  } as unknown as IDBFactory;
+
+  const adapter = new IndexedDbKeyValueStore({ factory });
+  await assert.rejects(() => adapter.get('key'), /blocked/);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(lateConnectionClosed, true);
+  assert.equal(openCalls, 1);
+
+  await adapter.put('key', 'value');
+  assert.equal(await adapter.get('key'), 'value');
+  assert.equal(openCalls, 2);
+});
+
 test('IndexedDB adapter is inert until used and reports an unavailable environment', async () => {
   assert.equal(SYNC_DATABASE_NAME, 'pantry-sync-v1');
   assert.equal(SYNC_DATABASE_VERSION, 1);

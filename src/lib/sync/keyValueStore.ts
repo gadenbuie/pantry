@@ -88,8 +88,22 @@ export class IndexedDbKeyValueStore implements KeyValueStore {
       return Promise.reject(new Error('IndexedDB is not available'));
     }
 
-    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(this.databaseName, this.version);
+    const promise = new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      };
+
+      let request: IDBOpenDBRequest;
+      try {
+        request = factory.open(this.databaseName, this.version);
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error('Could not open IndexedDB database'));
+        return;
+      }
+
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(this.storeName)) {
@@ -98,19 +112,27 @@ export class IndexedDbKeyValueStore implements KeyValueStore {
       };
       request.onsuccess = () => {
         const db = request.result;
+        if (settled) {
+          // onblocked already rejected this open; do not leak the late connection.
+          db.close();
+          return;
+        }
+        settled = true;
         db.onversionchange = () => db.close();
         resolve(db);
       };
       request.onerror = () => {
-        this.dbPromise = null;
-        reject(request.error ?? new Error('Could not open IndexedDB database'));
+        fail(request.error ?? new Error('Could not open IndexedDB database'));
       };
       request.onblocked = () => {
-        this.dbPromise = null;
-        reject(new Error('IndexedDB database open was blocked'));
+        fail(new Error('IndexedDB database open was blocked'));
       };
     });
-    return this.dbPromise;
+    this.dbPromise = promise;
+    promise.catch(() => {
+      if (this.dbPromise === promise) this.dbPromise = null;
+    });
+    return promise;
   }
 
   private async transaction<T>(
