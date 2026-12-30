@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "xyz.grrrck.pantry.space",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Shared household or private pantry backed by per-member AT Protocol repositories.",
+      "key": "tid",
+      "title": "Pantry",
+      "collections": [
+        "xyz.grrrck.pantry.item",
+        "xyz.grrrck.pantry.movement",
+        "xyz.grrrck.pantry.shoppingPick"
+      ]
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "lexicon": 1,
+  "id": "xyz.grrrck.pantry.item",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Per-author pantry item metadata keyed by the shared logical item key. Metadata fields stay optional so the published schema can evolve compatibly.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["itemKey"],
+        "properties": {
+          "itemKey": {
+            "type": "string",
+            "description": "Stable logical item key shared by household members: bc-{normalizedBarcode} for barcoded items or manual-{ULID} for barcode-free items."
+          },
+          "name": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "barcode": {
+            "type": "string"
+          },
+          "lowThreshold": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nameEdited": {
+            "type": "boolean",
+            "description": "True when the name was typed by a member and must survive later lookup enrichment."
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "Tombstone flag that hides the item without erasing movement history."
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Device timestamp in milliseconds used for deterministic last-writer-wins metadata merging."
+          }
+        }
+      }
+    }
+  }
+}
