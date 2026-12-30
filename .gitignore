@@ -5,3 +5,8 @@ dist
 *.local
 coverage
 .lan-certs/
+.kata.local.toml
+# Seams plans stay local; the kata tracker holds active work.
+.agents/plans/
+# Seams working notes are local scratch, not shared memory.
+_dev/notes/

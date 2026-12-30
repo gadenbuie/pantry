@@ -54,12 +54,23 @@ Data lives in **browser localStorage on the device running the UI**, not on the 
 - Keep `touch-action: manipulation` and `dblclick` prevention on buttons/quantity controls so rapid iOS taps neither zoom nor get swallowed; never disable pinch-to-zoom globally.
 - Inputs on iOS use ≥16px font size and `appearance: none` to avoid focus zoom and native bevel borders.
 
+## Documentation & work tracking (seams)
+
+- Canon (vision, principles, invariants) lives in `docs/design/`; start at `docs/design/index.md`. Only the operator changes canon. Root `PRODUCT.md` and `DESIGN.md` are symlinks to `docs/design/vision.md` and `docs/design/overviews/design-system.md` for Impeccable compatibility.
+- Design overviews (memory of the current system; verify against code and tests) live in `docs/design/overviews/`.
+- Proposals live in `.agents/proposals/` and plans in `.agents/plans/`; work starts only when a proposal is accepted or from a direct operator request.
+- Keep short-lived notes in `_dev/notes/`, the scratch pad for experiments and background; it is untracked scratch, not shared memory.
+- `.agents/seams.json` is the machine-readable record of the documentation homes. You can use the seams CLI to browse and search them: `seams list`, `seams find <query>`, and `seams read <path>`. If `seams` is not on your PATH, use `npx @grrrck/seams` or read the files directly. Run `seams quickstart` for a short introduction.
+- Track work in kata (project `pantry`, bound by `.kata.toml`); follow `.agents/skills/seams-track/SKILL.md` and pass `--agent` to kata commands. Search before creating, keep one status source, and close only on evidence.
+- Respect `.gitignore`: never force-add a document it ignores. Run `npx @grrrck/seams check` to validate seams frontmatter, manifest, links, and index coverage.
+
 ## Verification & commits
 
 ```bash
 npm run check   # svelte-check, must pass with zero warnings
 npm test        # node:test unit tests
 npm run build   # verifies PWA asset manifest and lazy chunks
+npx @grrrck/seams check   # seams frontmatter, manifest, links, index coverage
 ```
 
 For UI changes, also sanity-check mobile (~390×844) and desktop widths. Keep tests pure Node (`tests/*.test.ts`); do not add heavyweight test dependencies for simple logic.
