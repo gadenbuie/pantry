@@ -177,6 +177,11 @@ export type SharedPantryReadRepository = Pick<PantryRepository, 'load' | 'findBy
   subscribe(listener: PantryListener): PantryUnsubscribe;
   subscribeView(listener: SharedPantryViewListener): SharedPantryViewUnsubscribe;
   loadView(): Promise<SharedPantryView>;
+  /**
+   * Strict view read for backup/seed/exit: storage failures reject instead of
+   * falling back to an empty or partial view.
+   */
+  loadViewStrict(): Promise<SharedPantryView>;
   /** Re-read the scoped cache, fold it, and publish the new view. */
   refresh(): Promise<SharedPantryView>;
 };
@@ -982,6 +987,10 @@ export function createSharedPantryRepository(
 
     async loadView(): Promise<SharedPantryView> {
       return refresh();
+    },
+
+    loadViewStrict(): Promise<SharedPantryView> {
+      return serialize(refreshCoreStrict);
     },
 
     refresh,

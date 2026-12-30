@@ -736,6 +736,58 @@ test('works with default no-op flush and pull callbacks', async () => {
   assert.equal(env.timerCount, 1);
 });
 
+test('recovery triggers requeue recoverable entries before flush while interval keeps backoff', async () => {
+  const env = new FakeEnvironment();
+  const calls: string[] = [];
+  const flushReasons: string[] = [];
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    requeueRecoverable: () => {
+      calls.push('requeue');
+      return 'requeued';
+    },
+    flush: (reason) => {
+      calls.push('flush');
+      flushReasons.push(reason);
+      return 'flushed';
+    },
+    pull: () => {
+      calls.push('pull');
+      return 'pulled';
+    }
+  });
+  triggers.start();
+  await settle();
+  assert.deepEqual(calls, ['requeue', 'flush', 'pull']);
+  assert.deepEqual(flushReasons, ['launch']);
+
+  calls.length = 0;
+  await env.advance(1000);
+  await settle();
+  assert.deepEqual(calls, ['flush', 'pull'], 'interval poll preserves retry backoff');
+  assert.deepEqual(flushReasons, ['launch', 'interval']);
+
+  calls.length = 0;
+  env.goOnline();
+  await settle();
+  assert.deepEqual(calls, ['requeue', 'flush', 'pull']);
+  assert.equal(flushReasons.at(-1), 'online');
+
+  calls.length = 0;
+  await triggers.refreshNow();
+  assert.deepEqual(calls, ['requeue', 'flush', 'pull']);
+  assert.equal(flushReasons.at(-1), 'manual');
+
+  calls.length = 0;
+  env.show();
+  await settle();
+  assert.deepEqual(calls, ['requeue', 'flush', 'pull']);
+  assert.equal(flushReasons.at(-1), 'foreground');
+  triggers.dispose();
+});
+
 test('module has no DOM globals or background/realtime mechanisms', () => {
   const source = readFileSync(new URL('../src/lib/sync/triggers.ts', import.meta.url), 'utf8');
   for (const forbidden of [

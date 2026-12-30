@@ -521,6 +521,7 @@ test('empty and corrupt cache entries are ignored safely', async () => {
   };
   const failingRepo = createSharedPantryRepository({ store: failingStore, scope: prodAlice });
   assert.deepEqual(await failingRepo.load(), { version: 1, items: [], movements: [] });
+  await assert.rejects(() => failingRepo.loadViewStrict(), /list failed/);
 });
 
 function cachedRecordForTest(record: WireRecord): CachedSpaceRecord {

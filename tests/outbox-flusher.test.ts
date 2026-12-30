@@ -368,6 +368,7 @@ test('transient failure keeps the entry queued and stops draining later entries'
   const failedFirst = await harness.outbox.get(SCOPE, first!.id);
   assert.equal(failedFirst?.status, 'failed');
   assert.equal(failedFirst?.attempts, 1);
+  assert.equal(failedFirst?.recoverable, true);
   assert.equal(failedFirst?.nextAttemptAt, harness.now() + 100);
   const untouchedSecond = await harness.outbox.get(SCOPE, second!.id);
   assert.equal(untouchedSecond?.status, 'pending');
@@ -375,15 +376,17 @@ test('transient failure keeps the entry queued and stops draining later entries'
   assert.equal((await harness.outbox.list(SCOPE)).length, 3, 'no entry is dropped on transient failure');
 });
 
-test('rate-limit errors use bounded exponential backoff and stop after maxAttempts', async () => {
-  const harness = createHarness({ baseDelayMs: 100, maxDelayMs: 400, maxAttempts: 3 });
+test('rate-limit errors use bounded backoff, never exhaust, and recover after backoff', async () => {
+  const harness = createHarness({ baseDelayMs: 100, maxDelayMs: 400, maxAttempts: 2 });
   const first = await harness.outbox.enqueue(SCOPE, {
     operation: 'put',
     collection: PANTRY_RECORD_COLLECTIONS.item,
     recordKey: OATS_KEY,
     record: itemRecord('Oats', harness.now())
   });
+  let fail = true;
   harness.transport.handler = () => {
+    if (!fail) return;
     throw new TransportError({
       kind: 'rate-limit',
       code: 'RateLimitExceeded',
@@ -397,6 +400,7 @@ test('rate-limit errors use bounded exponential backoff and stop after maxAttemp
   assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'rate-limit' });
   let stored = await harness.outbox.get(SCOPE, first!.id);
   assert.equal(stored?.attempts, 1);
+  assert.equal(stored?.recoverable, true);
   assert.equal(stored?.nextAttemptAt, harness.now() + 100);
   assert.equal(harness.transport.calls.length, 1);
 
@@ -407,20 +411,122 @@ test('rate-limit errors use bounded exponential backoff and stop after maxAttemp
   assert.equal(stored?.attempts, 2);
   assert.equal(stored?.nextAttemptAt, harness.now() + 200);
 
+  // Beyond maxAttempts the rate-limit failure is still not exhausted.
   harness.setClock(stored!.nextAttemptAt!);
   result = await harness.flusher.flush();
   assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'rate-limit' });
   stored = await harness.outbox.get(SCOPE, first!.id);
   assert.equal(stored?.attempts, 3);
-  assert.equal(stored?.exhausted, true);
-  assert.equal(stored?.nextAttemptAt, undefined);
-  assert.equal(stored?.status, 'failed', 'exhausted entry remains stored for inspection');
+  assert.equal(stored?.recoverable, true);
+  assert.equal(stored?.exhausted, undefined);
+  assert.equal(stored?.nextAttemptAt, harness.now() + 400);
+  assert.equal(stored?.status, 'failed');
   assert.equal(harness.transport.calls.length, 3);
 
-  const callsBefore = harness.transport.calls.length;
-  const exhaustedFlush = await harness.flusher.flush();
-  assert.deepEqual(exhaustedFlush, { acked: 0, failed: 0, stopped: null });
-  assert.equal(harness.transport.calls.length, callsBefore, 'exhausted entries never hot-loop');
+  // Backoff blocks a hot retry, then the entry syncs once the limit clears.
+  const early = await harness.flusher.flush();
+  assert.deepEqual(early, { acked: 0, failed: 0, stopped: null });
+  assert.equal(harness.transport.calls.length, 3);
+  fail = false;
+  harness.setClock(stored!.nextAttemptAt!);
+  result = await harness.flusher.flush();
+  assert.deepEqual(result, { acked: 1, failed: 0, stopped: null });
+  assert.equal(harness.transport.calls.length, 4);
+  assert.deepEqual(await harness.outbox.list(SCOPE), []);
+});
+
+test('transient failures survive maxAttempts and can be requeued immediately', async () => {
+  const harness = createHarness({ baseDelayMs: 100, maxDelayMs: 400, maxAttempts: 2 });
+  const entry = await harness.outbox.enqueue(SCOPE, {
+    operation: 'put',
+    collection: PANTRY_RECORD_COLLECTIONS.item,
+    recordKey: OATS_KEY,
+    record: itemRecord('Oats', harness.now())
+  });
+  let fail = true;
+  harness.transport.handler = () => {
+    if (!fail) return;
+    throw new TransportError({
+      kind: 'transient',
+      code: 'FetchError',
+      retryable: true,
+      message: 'network down'
+    });
+  };
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const result = await harness.flusher.flush();
+    assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'transient' });
+    const stored = await harness.outbox.get(SCOPE, entry.id);
+    assert.ok(stored);
+    assert.equal(stored.exhausted, undefined, 'transient failure never exhausts');
+    assert.equal(stored.recoverable, true);
+    assert.ok(stored.nextAttemptAt! > harness.now());
+    harness.setClock(stored.nextAttemptAt!);
+  }
+  const before = await harness.outbox.get(SCOPE, entry.id);
+  assert.equal(before?.attempts, 4);
+  assert.equal(before?.nextAttemptAt, harness.now());
+
+  // Online/manual recovery can retry now without waiting out the backoff.
+  fail = false;
+  const requeued = await harness.flusher.requeueRecoverable();
+  assert.equal(requeued, 1);
+  const result = await harness.flusher.flush();
+  assert.deepEqual(result, { acked: 1, failed: 0, stopped: null });
+  assert.deepEqual(await harness.outbox.list(SCOPE), []);
+});
+
+test('auth failures never exhaust and requeue syncs after re-authentication', async () => {
+  const harness = createHarness({ baseDelayMs: 100, maxDelayMs: 400, maxAttempts: 2 });
+  const entry = await harness.outbox.enqueue(SCOPE, {
+    operation: 'put',
+    collection: PANTRY_RECORD_COLLECTIONS.item,
+    recordKey: OATS_KEY,
+    record: itemRecord('Oats', harness.now())
+  });
+  let failAuth = true;
+  harness.transport.handler = () => {
+    if (!failAuth) return;
+    throw new TransportError({
+      kind: 'auth',
+      code: 'TokenExpired',
+      status: 401,
+      retryable: false,
+      message: 'token expired'
+    });
+  };
+  harness.auth.refreshImpl = async () => {
+    if (failAuth) {
+      throw new AuthError({
+        kind: 'session',
+        code: 'TokenRevokedError',
+        expectedSession: true,
+        message: 'session revoked'
+      });
+    }
+    harness.auth.activeDid = ALICE_DID;
+    return profileFor(ALICE_DID);
+  };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await harness.flusher.flush();
+    assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'auth' });
+    const stored = await harness.outbox.get(SCOPE, entry.id);
+    assert.ok(stored);
+    assert.equal(stored.exhausted, undefined, 'auth failure pauses without exhausting');
+    assert.equal(stored.recoverable, true);
+    assert.ok(stored.nextAttemptAt! > harness.now());
+    harness.setClock(stored.nextAttemptAt!);
+  }
+  assert.equal((await harness.outbox.get(SCOPE, entry.id))?.attempts, 3);
+
+  // Re-auth succeeded; a recovery flush requeues the recoverable entry now.
+  failAuth = false;
+  const result = await harness.flusher.flush({ requeueRecoverable: true });
+  assert.deepEqual(result, { acked: 1, failed: 0, stopped: null });
+  assert.equal(harness.auth.refreshCalls, 3, 'failed refreshes only; recovery sent directly');
+  assert.deepEqual(await harness.outbox.list(SCOPE), []);
 });
 
 test('expired session refreshes once and retries the same entry successfully', async () => {

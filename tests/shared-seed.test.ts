@@ -312,6 +312,32 @@ test('buildSeedPlan avoids existing manual keys and is deterministic for the sam
   assert.deepEqual(again, plan);
 });
 
+test('buildSeedPlan preserves valid shared manual ids while local ids mint fresh keys', () => {
+  const now = 5_000;
+  const zeroRandom = new Uint8Array(10);
+  const sharedManualKey = createManualItemKey(now, zeroRandom);
+  const source: PantryData = localData([
+    localItem({ id: 'local-arbitrary', name: 'Local jar', quantity: 1 }),
+    localItem({ id: sharedManualKey, name: 'Shared berries', quantity: 2 })
+  ]);
+  const plan = buildSeedPlan(source, {
+    mode: 'merge',
+    operationId: 'op-manual-preserve',
+    now,
+    random: () => zeroRandom
+  });
+  const metadata = plan.ops.filter(
+    (op): op is Extract<(typeof plan.ops)[number], { collection: typeof PANTRY_ITEM_NSID }> =>
+      op.collection === PANTRY_ITEM_NSID
+  );
+  const shared = metadata.find((op) => (op.record as WireItemRecord).name === 'Shared berries')!;
+  assert.equal(shared.recordKey, sharedManualKey, 'valid shared manual key is preserved');
+  const local = metadata.find((op) => (op.record as WireItemRecord).name === 'Local jar')!;
+  assert.equal(isManualItemKey(local.recordKey), true);
+  assert.notEqual(local.recordKey, sharedManualKey, 'minted key avoids source manual keys');
+  assert.notEqual(local.recordKey, 'local-arbitrary', 'arbitrary local id is not reused');
+});
+
 test('seedSharedPantry seeds an empty Space and writes metadata plus opening movements through the outbox', async () => {
   const store = new InMemoryKeyValueStore();
   let now = 10_000;

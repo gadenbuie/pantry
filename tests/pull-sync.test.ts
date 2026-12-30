@@ -15,19 +15,24 @@ import type {
 import type { SpaceWriter } from '../src/lib/atproto/space.ts';
 import {
   TransportError,
+  type DeleteTransportRecordInput,
   type ListTransportPageOptions,
   type ListTransportWritersOptions,
+  type PutTransportRecordInput,
   type SpaceAgentLike,
+  type SpaceTransport,
   type TransportRecord,
   type TransportRecordPage,
   type TransportErrorKind,
   type SkippedTransportRecord
 } from '../src/lib/atproto/transport.ts';
+import type { AuthSessionService } from '../src/lib/atproto/oauth.ts';
 import { barcodeItemKey } from '../src/lib/shared/keys.ts';
 import { nextTid } from '../src/lib/shared/tid.ts';
 import { InMemoryKeyValueStore, type KeyValueStore } from '../src/lib/sync/keyValueStore.ts';
 import { cachePrefix, type SyncScope } from '../src/lib/sync/namespaces.ts';
 import { Outbox } from '../src/lib/sync/outbox.ts';
+import { createOutboxFlusher } from '../src/lib/sync/outboxFlusher.ts';
 import {
   pullSharedPantry,
   type PullSharedPantryOptions,
@@ -869,6 +874,157 @@ test('own pending outbox writes are not overwritten, deleted, or duplicated by p
   );
 });
 
+test('recoverable failed outbox entries protect pull until recovery, while permanent exhausted entries do not pin', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 1_700_000_000_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    CORN_KEY,
+    itemWire({ itemKey: CORN_KEY, barcode: '96385074', name: 'Old Corn', updatedAt: 500 })
+  );
+  assert.equal((await repo.updateItem(OATS_KEY, { name: 'Local Oats' })).ok, true);
+  assert.equal((await repo.updateItem(CORN_KEY, { name: 'Local Corn' })).ok, true);
+
+  const outbox = new Outbox({ store, now: () => now, maxAttempts: 1 });
+  const entries = await outbox.list(prodAlice);
+  const oatsEntry = entries.find((entry) => entry.recordKey === OATS_KEY)!;
+  const cornEntry = entries.find((entry) => entry.recordKey === CORN_KEY)!;
+  await outbox.markInFlight(prodAlice, oatsEntry.id, now);
+  const recoverable = await outbox.markFailed(
+    prodAlice,
+    oatsEntry.id,
+    'auth paused',
+    now,
+    { recoverable: true }
+  );
+  assert.equal(recoverable.exhausted, undefined);
+  await outbox.markInFlight(prodAlice, cornEntry.id, now);
+  const permanent = await outbox.markFailed(prodAlice, cornEntry.id, 'rejected', now);
+  assert.equal(permanent.exhausted, true);
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats', updatedAt: 1000 })),
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Server Corn',
+        updatedAt: 1000
+      })
+    )
+  ]);
+  const first = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(first.status, 'ok');
+  assert.equal(first.protected, 1, 'only the recoverable failed entry protects its coordinate');
+  const oatsAfterFirst = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!)
+  );
+  assert.equal((oatsAfterFirst?.record as WireItemRecord).name, 'Local Oats');
+  const cornAfterFirst = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, CORN_KEY)))!)
+  );
+  assert.equal(
+    (cornAfterFirst?.record as WireItemRecord).name,
+    'Server Corn',
+    'permanently exhausted outbox entry does not pin pull protection'
+  );
+
+  // After the recoverable write finally syncs and is acked, pull is no longer blocked.
+  await outbox.ack(prodAlice, oatsEntry.id);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats 2', updatedAt: 2000 })),
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Server Corn',
+        updatedAt: 1000
+      })
+    )
+  ]);
+  const second = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(second.status, 'ok');
+  assert.equal(second.protected, 0);
+  assert.equal(second.upserted, 1);
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats 2');
+});
+
+test('expired final-attempt in-flight outbox entry does not pin pull protection', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = Date.now() - 60_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  assert.equal((await repo.updateItem(OATS_KEY, { name: 'Local Oats' })).ok, true);
+
+  const outbox = new Outbox({ store, now: () => now });
+  const entry = (await outbox.list(prodAlice)).find(
+    (candidate) => candidate.recordKey === OATS_KEY
+  )!;
+  assert.ok(entry);
+  // Crash after marking the entry in flight on its final allowed attempt
+  // (default maxAttempts = 5): attempt 5 never reaches markFailed/ack.
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await outbox.markInFlight(prodAlice, entry.id, now);
+    if (attempt < 5) {
+      const failed = await outbox.markFailed(
+        prodAlice,
+        entry.id,
+        `rejected ${attempt}`,
+        now
+      );
+      now = failed.nextAttemptAt!;
+    }
+  }
+  const restarted = new Outbox({ store });
+  const crashed = await restarted.get(prodAlice, entry.id);
+  assert.equal(crashed?.status, 'in_flight');
+  assert.equal(crashed?.attempts, 5);
+  assert.deepEqual(
+    await restarted.listReady(prodAlice),
+    [],
+    'expired final-attempt in-flight entry is never ready again'
+  );
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats', updatedAt: 1000 }))
+  ]);
+  const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(summary.status, 'ok');
+  assert.equal(summary.protected, 0, 'expired final attempt does not protect its coordinate');
+  assert.equal(summary.upserted, 1);
+  const cached = parseCachedSpaceRecord(
+    JSON.parse(
+      (await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!
+    )
+  );
+  assert.equal((cached?.record as WireItemRecord).name, 'Server Oats');
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats');
+});
+
 test('pull only touches cache records in its own profile/account/Space scope', async () => {
   const store = new InMemoryKeyValueStore();
   await putCached(store, devAlice, ALICE, CORN_KEY, itemWire({ itemKey: CORN_KEY, name: 'Dev Corn' }));
@@ -959,6 +1115,105 @@ test('concurrent local repository write during pull apply is not overwritten', a
   assert.equal(pending[0]!.collection, PANTRY_ITEM_NSID);
   const view = await repo.loadView();
   assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Local Oats');
+});
+
+test('local writes acknowledged while pull listings are in flight are protected by the baseline', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 1_700_000_000_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    CORN_KEY,
+    itemWire({
+      itemKey: CORN_KEY,
+      barcode: '96385074',
+      name: 'Old Corn',
+      updatedAt: 500
+    })
+  );
+  // Corn is written before pull starts (pending in the baseline snapshot).
+  assert.equal((await repo.updateItem(CORN_KEY, { name: 'Fresh Corn' })).ok, true);
+
+  const outbox = new Outbox({ store });
+  const sent: string[] = [];
+  const auth = { activeDid: ALICE } as unknown as AuthSessionService;
+  const flushTransport = {
+    putRecord: async (
+      _agent: SpaceAgentLike,
+      _spaceUri: string,
+      input: PutTransportRecordInput
+    ) => {
+      sent.push(input.recordKey);
+      return {
+        uri: `at://${ALICE}/${input.collection}/${input.recordKey}`,
+        cid: 'bafyfake'
+      };
+    },
+    deleteRecord: async (
+      _agent: SpaceAgentLike,
+      _spaceUri: string,
+      input: DeleteTransportRecordInput
+    ) => {
+      sent.push(input.recordKey);
+    }
+  } as unknown as SpaceTransport;
+  const flusher = createOutboxFlusher({ scope: prodAlice, outbox, transport: flushTransport, auth });
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Stale Server Corn',
+        updatedAt: 500
+      })
+    )
+  ]);
+  const originalListRecordPage = transport.listRecordPage.bind(transport);
+  let injected = false;
+  transport.listRecordPage = async (agent, spaceUri, options) => {
+    if (!injected) {
+      injected = true;
+      // Oats is written during the listing, then both local writes are flushed
+      // and acknowledged before pull reconciles against the stale listing.
+      assert.equal((await repo.updateItem(OATS_KEY, { name: 'Fresh Oats' })).ok, true);
+      const flushed = await flusher.flush();
+      assert.deepEqual(flushed, { acked: 2, failed: 0, stopped: null });
+    }
+    return originalListRecordPage(agent, spaceUri, options);
+  };
+
+  const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(summary.status, 'ok');
+  assert.equal(summary.protected, 2, 'both acknowledged local writes are protected');
+  assert.equal(summary.upserted, 0);
+  assert.equal(summary.deleted, 0);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(await outbox.list(prodAlice), []);
+
+  const cachedOats = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!)
+  );
+  assert.equal((cachedOats?.record as WireItemRecord).name, 'Fresh Oats');
+  const cachedCorn = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, CORN_KEY)))!)
+  );
+  assert.equal((cachedCorn?.record as WireItemRecord).name, 'Fresh Corn');
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Fresh Oats');
+  assert.equal(view.data.items.find((item) => item.id === CORN_KEY)?.name, 'Fresh Corn');
 });
 
 test('storage write failure rolls back staged cache changes and reports failed', async () => {

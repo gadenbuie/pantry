@@ -555,6 +555,51 @@ test('own-record export tolerates cache read failures and marks the export parti
   assert.deepEqual(parseOwnRecordsBackup(serializeOwnRecordsBackup(backup)), backup);
 });
 
+test('re-seed fails instead of succeeding with an empty or partial view on storage read errors', async () => {
+  for (const mode of ['listKeys', 'get'] as const) {
+    const inner = new InMemoryKeyValueStore();
+    const failingStore: KeyValueStore = {
+      async listKeys(prefix) {
+        if (mode === 'listKeys') throw new Error('storage down');
+        if (mode === 'get') return ['pantry-prod-sync-v1/cache/seed'];
+        return inner.listKeys(prefix);
+      },
+      async get(key) {
+        if (mode === 'get') throw new Error('storage down');
+        return inner.get(key);
+      },
+      async put(key, value) {
+        return inner.put(key, value);
+      },
+      async delete(key) {
+        return inner.delete(key);
+      },
+      async clearPrefix(prefix) {
+        return inner.clearPrefix(prefix);
+      }
+    };
+    const oldRepo = makeRepo(failingStore);
+    await assert.rejects(
+      () => resolveFoldedViewData(oldRepo),
+      /storage down/,
+      `resolveFoldedViewData must reject when ${mode} fails`
+    );
+    const newStore = new InMemoryKeyValueStore();
+    const newRepo = makeRepo(newStore, prodAliceNewSpace, { now: () => 9_000 });
+    const result = await reSeedNewSpace(newRepo, oldRepo, {
+      operationId: `reseed-storage-${mode}`,
+      now: () => 9_000,
+      random: fixedRandom(9)
+    });
+    assert.equal(result.ok, false, `re-seed must fail when ${mode} fails`);
+    if (!result.ok) {
+      assert.equal(result.error.code, 'storage');
+      assert.match(result.error.message, /storage down/);
+    }
+    assert.deepEqual(await snapshotStore(newStore), [], 'failed re-seed writes nothing');
+  }
+});
+
 test('parseOwnRecordsBackup rejects malformed JSON, foreign authors, and invalid records', async () => {
   const store = new InMemoryKeyValueStore();
   await putCached(store, prodAlice, ALICE, OATS_KEY, itemWire({ updatedAt: 1_500 }));
@@ -700,7 +745,7 @@ test('re-seed new Space writes usable own records for every visible item and pre
   assert.equal(byName.get('Corn')?.id, CORN_KEY);
   const manual = byName.get('Farmers market berries');
   assert.ok(manual);
-  assert.notEqual(manual!.id, manualKey, 'manual item gets a fresh key in the new Space');
+  assert.equal(manual!.id, manualKey, 'shared manual item keeps its stable key in the new Space');
   assert.equal(isManualItemKey(manual!.id), true);
   assert.equal(manual!.quantity, 4);
   assert.equal(newView.data.items.some((item) => item.id === RICE_KEY), false);

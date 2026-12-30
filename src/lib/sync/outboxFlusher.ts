@@ -47,6 +47,15 @@ export interface OutboxFlusherOptions {
   getAgent?: OutboxAgentGetter;
 }
 
+export interface OutboxFlushOptions {
+  /**
+   * Reset failed recoverable entries' retry budget/backoff before draining, so
+   * a re-auth, online, or manual-refresh trigger retries promptly instead of
+   * waiting out the remaining backoff.
+   */
+  requeueRecoverable?: boolean;
+}
+
 export interface OutboxFlusher {
   /**
    * Flush ready outbox entries in deterministic enqueue order. Concurrent
@@ -55,7 +64,12 @@ export interface OutboxFlusher {
    * the new cancellation version. Never schedules timers or background work;
    * the caller owns sync triggers.
    */
-  flush(): Promise<OutboxFlushResult>;
+  flush(options?: OutboxFlushOptions): Promise<OutboxFlushResult>;
+  /**
+   * Reset failed recoverable entries to pending with a fresh retry budget and
+   * return how many were requeued. Permanent failures stay permanently failed.
+   */
+  requeueRecoverable(): Promise<number>;
   /** Cancel the active flush (for sign-out), aborting the in-flight request. */
   cancel(): void;
   readonly isFlushing: boolean;
@@ -94,16 +108,18 @@ function classifyError(error: unknown): TransportError {
  *   stay pending untouched.
  * - Auth/expected session expiry: try `auth.refreshSession()` once, then retry
  *   the identical operation once. If refresh or the retry fails, or a later
- *   auth error occurs, mark the entry failed with outbox retry metadata and
- *   stop the drain; the entry stays in the outbox.
- * - Transient and rate-limit errors: mark the entry failed with bounded
- *   outbox backoff and stop the drain so offline/throttled runs do not burn
- *   attempts on the rest of the queue.
- * - Permanent/conflict errors: mark the entry failed with bounded outbox
- *   backoff (exhausted entries remain stored for inspection) and continue with
- *   later entries; never ack/drop silently and never hot-loop.
+ *   auth error occurs, mark the entry failed as recoverable and stop the
+ *   drain; the entry stays in the outbox and never exhausts its retry budget.
+ * - Transient and rate-limit errors: mark the entry failed as recoverable
+ *   with bounded outbox backoff and stop the drain so offline/throttled runs
+ *   do not burn attempts on the rest of the queue. The entry stays eligible
+ *   after backoff and can be requeued immediately on online/manual/reauth.
+ * - Permanent/conflict errors: mark the entry failed permanently with bounded
+ *   outbox backoff (exhausted entries remain stored for inspection and stay
+ *   permanently failed) and continue with later entries; never ack/drop
+ *   silently and never hot-loop.
  * - `cancel()` aborts the in-flight transport signal and stops further work.
- *   The in-flight entry is marked failed for retry rather than acked.
+ *   The in-flight entry is marked failed as recoverable rather than acked.
  */
 export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlusher {
   const { scope, outbox, transport, auth } = options;
@@ -182,7 +198,16 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
     }
   }
 
-  async function drain(version: number): Promise<OutboxFlushResult> {
+  function markCanceled(entryId: string): Promise<OutboxEntry> {
+    return outbox.markFailed(scope, entryId, new Error('Outbox flush canceled'), undefined, {
+      recoverable: true
+    });
+  }
+
+  async function drain(
+    version: number,
+    options: OutboxFlushOptions
+  ): Promise<OutboxFlushResult> {
     const result: OutboxFlushResult = { acked: 0, failed: 0, stopped: null };
 
     if (cancelVersion !== version) {
@@ -192,6 +217,9 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
     if (auth.activeDid !== scope.accountDid) {
       result.stopped = 'signed-out';
       return result;
+    }
+    if (options.requeueRecoverable) {
+      await outbox.requeueRecoverable(scope);
     }
 
     const ready = await outbox.listReady(scope);
@@ -223,7 +251,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
         continue;
       }
       if (cancelVersion !== version) {
-        await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+        await markCanceled(entry.id);
         result.failed += 1;
         result.stopped = 'canceled';
         break;
@@ -233,7 +261,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
       activeController = controller;
       try {
         if (cancelVersion !== version || controller.signal.aborted) {
-          await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+          await markCanceled(entry.id);
           result.failed += 1;
           result.stopped = 'canceled';
           break;
@@ -248,7 +276,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
 
         if (!failure) {
           if (cancelVersion !== version || controller.signal.aborted) {
-            await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+            await markCanceled(entry.id);
             result.failed += 1;
             result.stopped = 'canceled';
             break;
@@ -260,7 +288,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
 
         if (failure.kind === 'auth') {
           if (cancelVersion !== version) {
-            await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+            await markCanceled(entry.id);
             result.failed += 1;
             result.stopped = 'canceled';
             break;
@@ -270,13 +298,13 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
             const detail = new Error(`${failure.message} (${refreshed.error.message})`, {
               cause: refreshed.error
             });
-            await outbox.markFailed(scope, entry.id, detail);
+            await outbox.markFailed(scope, entry.id, detail, undefined, { recoverable: true });
             result.failed += 1;
             result.stopped = refreshed.canceled ? 'canceled' : 'auth';
             break;
           }
           if (cancelVersion !== version || controller.signal.aborted) {
-            await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+            await markCanceled(entry.id);
             result.failed += 1;
             result.stopped = 'canceled';
             break;
@@ -290,7 +318,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
           }
           if (!failure) {
             if (cancelVersion !== version || controller.signal.aborted) {
-              await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+              await markCanceled(entry.id);
               result.failed += 1;
               result.stopped = 'canceled';
               break;
@@ -301,7 +329,11 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
           }
         }
 
-        await outbox.markFailed(scope, entry.id, failure);
+        const recoverable =
+          failure.kind === 'auth' ||
+          failure.kind === 'transient' ||
+          failure.kind === 'rate-limit';
+        await outbox.markFailed(scope, entry.id, failure, undefined, { recoverable });
         result.failed += 1;
 
         if (cancelVersion !== version) {
@@ -326,23 +358,28 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
     return result;
   }
 
-  function flush(): Promise<OutboxFlushResult> {
+  function flush(options: OutboxFlushOptions = {}): Promise<OutboxFlushResult> {
     const version = cancelVersion;
     if (activeFlush) {
       if (activeFlush.version === version) return activeFlush.promise;
       // A canceled drain is still settling. Wait for it to release the
       // single-flight slot, then start or join a drain for this version.
       return activeFlush.promise.then(
-        () => flush(),
-        () => flush()
+        () => flush(options),
+        () => flush(options)
       );
     }
-    const promise = flight.run(() => drain(version));
+    const promise = flight.run(() => drain(version, options));
     const tracked = promise.finally(() => {
       if (activeFlush?.promise === tracked) activeFlush = null;
     });
     activeFlush = { version, promise: tracked };
     return tracked;
+  }
+
+  async function requeueRecoverable(): Promise<number> {
+    const requeued = await outbox.requeueRecoverable(scope);
+    return requeued.length;
   }
 
   return {
@@ -351,6 +388,8 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
     },
 
     flush,
+
+    requeueRecoverable,
 
     cancel(): void {
       cancelVersion += 1;
