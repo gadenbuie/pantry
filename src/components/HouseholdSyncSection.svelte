@@ -4,6 +4,8 @@
   import {
     LOCAL_ONLY_HOUSEHOLD_SYNC,
     describeHouseholdSyncStatus,
+    isHouseholdSyncSnapshot,
+    resolveHouseholdSyncRefresh,
     type HouseholdSyncService,
     type HouseholdSyncSnapshot
   } from '../lib/sync/status';
@@ -41,23 +43,18 @@
     return error instanceof Error && error.message ? error.message : 'Something went wrong.';
   }
 
-  function isSnapshot(value: unknown): value is HouseholdSyncSnapshot {
-    if (!value || typeof value !== 'object') return false;
-    const mode = (value as { mode?: unknown }).mode;
-    return mode === 'local-only' || mode === 'signed-out' || mode === 'shared';
-  }
-
-  async function reload(): Promise<boolean> {
-    if (!service) return true;
+  async function reload(): Promise<HouseholdSyncSnapshot | null> {
+    if (!service) return null;
     try {
       const next = await service.load();
-      if (!destroyed && next) current = next;
-      return true;
+      const loaded = isHouseholdSyncSnapshot(next) ? next : null;
+      if (!destroyed && loaded) current = loaded;
+      return loaded;
     } catch (error) {
       if (!destroyed) {
         current = { ...current, errorKind: current.errorKind ?? 'unknown', error: errorMessage(error) };
       }
-      return false;
+      return null;
     }
   }
 
@@ -80,28 +77,17 @@
     if (refreshing || !hasRefresh) return;
     refreshing = true;
     try {
-      let next: HouseholdSyncSnapshot | void = undefined;
+      let result: unknown = null;
       if (onRefresh) {
-        const result = await onRefresh();
-        if (isSnapshot(result)) next = result;
+        result = await onRefresh();
       } else if (service?.refresh) {
-        next = await service.refresh();
+        result = await service.refresh();
       }
       if (destroyed) return;
-      if (next) {
-        current = next;
-      } else {
-        const loaded = await reload();
-        if (!destroyed && loaded) {
-          current = {
-            ...current,
-            lastSyncAt: now ?? Date.now(),
-            errorKind: null,
-            error: null,
-            busy: false
-          };
-        }
-      }
+      const refreshed = isHouseholdSyncSnapshot(result) ? result : null;
+      const loaded = refreshed ? null : await reload();
+      if (destroyed) return;
+      current = resolveHouseholdSyncRefresh(current, refreshed, loaded);
     } catch (error) {
       if (!destroyed) {
         current = { ...current, busy: false, errorKind: 'unknown', error: errorMessage(error) };

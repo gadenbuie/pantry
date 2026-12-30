@@ -5,7 +5,9 @@ import {
   countPendingOutboxEntries,
   describeHouseholdSyncStatus,
   formatLastSync,
+  isHouseholdSyncSnapshot,
   pendingOutboxLabel,
+  resolveHouseholdSyncRefresh,
   type HouseholdSyncSnapshot
 } from '../src/lib/sync/status.ts';
 
@@ -124,6 +126,64 @@ test('error kinds map to distinct non-color-only states that keep local data saf
     assert.equal(view.showRefresh, true);
     assert.equal(view.canRefresh, true);
   }
+});
+
+test('void refresh reloads status without synthesizing success over failed or unchanged sync', () => {
+  const current: HouseholdSyncSnapshot = {
+    mode: 'shared',
+    online: true,
+    accountDid: 'did:plc:alice',
+    spaceUri: 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8',
+    lastSyncAt: NOW - 600_000,
+    pendingOutboxCount: 2,
+    errorKind: null,
+    error: null
+  };
+  const failedLoaded: HouseholdSyncSnapshot = {
+    ...current,
+    errorKind: 'transient',
+    error: 'Network down'
+  };
+  const afterFailed = resolveHouseholdSyncRefresh(current, undefined, failedLoaded);
+  assert.deepEqual(afterFailed, failedLoaded);
+  assert.equal(afterFailed.lastSyncAt, NOW - 600_000);
+  assert.equal(afterFailed.errorKind, 'transient');
+  assert.equal(afterFailed.error, 'Network down');
+
+  const unchangedLoaded: HouseholdSyncSnapshot = { ...current };
+  for (const refreshed of [undefined, null, false, true, 'ok', { ok: true }]) {
+    const afterUnchanged = resolveHouseholdSyncRefresh(current, refreshed, unchangedLoaded);
+    assert.deepEqual(afterUnchanged, unchangedLoaded);
+    assert.equal(afterUnchanged.lastSyncAt, NOW - 600_000);
+    assert.equal(afterUnchanged.errorKind, null);
+  }
+
+  const refreshedSnapshot: HouseholdSyncSnapshot = { ...current, lastSyncAt: NOW };
+  assert.deepEqual(
+    resolveHouseholdSyncRefresh(current, refreshedSnapshot, failedLoaded),
+    refreshedSnapshot
+  );
+
+  const failedCurrent: HouseholdSyncSnapshot = {
+    ...current,
+    lastSyncAt: null,
+    errorKind: 'unknown',
+    error: 'Could not load status'
+  };
+  const afterLoadFailure = resolveHouseholdSyncRefresh(failedCurrent, undefined, null);
+  assert.equal(afterLoadFailure.lastSyncAt, null);
+  assert.equal(afterLoadFailure.errorKind, 'unknown');
+  assert.equal(afterLoadFailure.error, 'Could not load status');
+  assert.equal(afterLoadFailure.busy, false);
+});
+
+test('snapshot guard rejects non-snapshot refresh values', () => {
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'shared' }), true);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'local-only' }), true);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'signed-out' }), true);
+  assert.equal(isHouseholdSyncSnapshot(null), false);
+  assert.equal(isHouseholdSyncSnapshot(true), false);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'other' }), false);
 });
 
 test('countPendingOutboxEntries counts sendable entries only', () => {

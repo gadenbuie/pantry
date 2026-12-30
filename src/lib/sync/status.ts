@@ -42,6 +42,11 @@ export interface HouseholdSyncSnapshot {
  */
 export interface HouseholdSyncService {
   load(): HouseholdSyncSnapshot | Promise<HouseholdSyncSnapshot>;
+  /**
+   * Run a manual refresh. Return an updated snapshot when refresh produced one;
+   * return void (or any non-snapshot) to reload status via load() without
+   * synthesizing success or clearing a loaded error.
+   */
   refresh?():
     | HouseholdSyncSnapshot
     | void
@@ -78,6 +83,28 @@ export const LOCAL_ONLY_HOUSEHOLD_SYNC: Readonly<HouseholdSyncSnapshot> = Object
   errorKind: null,
   error: null
 });
+
+export function isHouseholdSyncSnapshot(value: unknown): value is HouseholdSyncSnapshot {
+  if (!value || typeof value !== 'object') return false;
+  const mode = (value as { mode?: unknown }).mode;
+  return mode === 'local-only' || mode === 'signed-out' || mode === 'shared';
+}
+
+/**
+ * Resolve the snapshot shown after a manual refresh. A returned snapshot wins;
+ * a void or non-snapshot refresh result is reload-only and uses the snapshot
+ * loaded from the service unchanged, including its lastSyncAt and error fields.
+ * It never synthesizes a successful sync time or clears a reloaded error.
+ */
+export function resolveHouseholdSyncRefresh(
+  current: HouseholdSyncSnapshot,
+  refreshed: unknown,
+  loaded: unknown
+): HouseholdSyncSnapshot {
+  if (isHouseholdSyncSnapshot(refreshed)) return refreshed;
+  if (isHouseholdSyncSnapshot(loaded)) return loaded;
+  return { ...current, busy: false };
+}
 
 function nonEmpty(value: unknown): string | null {
   if (typeof value !== 'string') return null;
