@@ -16,6 +16,7 @@ import {
   barcodeItemKey,
   createManualItemKey,
   isItemKey,
+  isManualItemKey,
   type ItemKey
 } from '../shared/keys.ts';
 import {
@@ -184,8 +185,11 @@ function resolveExistingKeys(keys: Iterable<string> | undefined): Set<string> {
  * - Barcoded items use `bc-{normalizedBarcode}`. Duplicate local rows that
  *   resolve to the same key are aggregated into one metadata/movement set so a
  *   batch-id fold cannot suppress one of them.
- * - Barcode-free (or invalid-barcode) items get fresh `manual-{ULID}` keys that
- *   avoid existing shared keys and earlier keys in this plan.
+ * - Barcode-free (or invalid-barcode) items preserve an existing valid shared
+ *   `manual-{ULID}` key from `item.id` (folded shared view or backup) so
+ *   restore/re-seed merges instead of duplicating; local-only items with
+ *   arbitrary ids get fresh `manual-{ULID}` keys that avoid existing shared
+ *   keys, reserved source keys, and earlier keys in this plan.
  * - Positive quantities produce one `source: 'manual'` movement with
  *   `batchId: operationId`; zero-quantity new items still get metadata only.
  * - In merge mode, keys already visible in the shared pantry receive a movement
@@ -204,9 +208,18 @@ export function buildSeedPlan(
   const existingKeys = resolveExistingKeys(options.existingItemKeys);
   const usedKeys = new Set<string>(existingKeys);
   const grouped = new Map<ItemKey, GroupedItem>();
+  const items = sourceItems(source);
+  const reservedManualKeys = new Set<string>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (sanitizeBarcode(item.barcode)) continue;
+    if (typeof item.id === 'string' && isManualItemKey(item.id)) {
+      reservedManualKeys.add(item.id);
+    }
+  }
   let manualNonce = 0;
 
-  for (const item of sourceItems(source)) {
+  for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const barcode = sanitizeBarcode(item.barcode);
     let itemKey: ItemKey;
@@ -214,6 +227,8 @@ export function buildSeedPlan(
       const barcodeKey = barcodeItemKey(barcode);
       if (!barcodeKey) continue;
       itemKey = barcodeKey;
+    } else if (typeof item.id === 'string' && isManualItemKey(item.id)) {
+      itemKey = item.id;
     } else {
       do {
         const seedTime = now + manualNonce;
@@ -221,7 +236,7 @@ export function buildSeedPlan(
         itemKey = options.random
           ? createManualItemKey(seedTime, options.random(10))
           : createManualItemKey(seedTime);
-      } while (usedKeys.has(itemKey));
+      } while (usedKeys.has(itemKey) || reservedManualKeys.has(itemKey));
     }
     usedKeys.add(itemKey);
 

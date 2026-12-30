@@ -700,7 +700,7 @@ test('re-seed new Space writes usable own records for every visible item and pre
   assert.equal(byName.get('Corn')?.id, CORN_KEY);
   const manual = byName.get('Farmers market berries');
   assert.ok(manual);
-  assert.notEqual(manual!.id, manualKey, 'manual item gets a fresh key in the new Space');
+  assert.equal(manual!.id, manualKey, 'shared manual item keeps its stable key in the new Space');
   assert.equal(isManualItemKey(manual!.id), true);
   assert.equal(manual!.quantity, 4);
   assert.equal(newView.data.items.some((item) => item.id === RICE_KEY), false);

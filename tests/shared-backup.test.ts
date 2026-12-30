@@ -451,6 +451,88 @@ test('restore merges backup items and quantities without touching other members 
   assert.equal((await targetStore.listKeys('pantry-prod-sync-v1/')).length, outboxKeyCount);
 });
 
+test('restore merges a barcode-free manual item by its shared folded key without duplicating', async () => {
+  const manualKey = 'manual-01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  assert.equal(isManualItemKey(manualKey), true);
+  const store = new InMemoryKeyValueStore();
+  const repo = makeRepo(store, prodAlice, { now: () => 20_000 });
+  await putCached(
+    store,
+    prodAlice,
+    BOB,
+    manualKey,
+    itemWire({
+      itemKey: manualKey,
+      barcode: undefined,
+      name: 'Berries',
+      brand: 'Market',
+      updatedAt: 1_000
+    })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    BOB,
+    tid(2_000),
+    movementWire({
+      itemKey: manualKey,
+      itemName: 'Berries',
+      delta: 2,
+      timestamp: 2_000,
+      source: 'scan'
+    })
+  );
+
+  const backup = {
+    version: 1,
+    items: [
+      {
+        id: manualKey,
+        name: 'Berries',
+        brand: 'Market',
+        size: '',
+        image: '',
+        quantity: 3,
+        lowThreshold: 0,
+        createdAt: 1_000,
+        updatedAt: 2_000
+      }
+    ],
+    movements: []
+  };
+  const restored = unwrap(
+    await restoreSharedBackup(repo, backup, {
+      operationId: 'restore-manual-key',
+      now: 50_000,
+      random: fixedRandom(6)
+    })
+  );
+  assert.equal(restored.seed.items, 1);
+  assert.equal(restored.seed.mergedItems, 1, 'existing shared manual key is merged, not duplicated');
+  assert.equal(restored.seed.createdItems, 0);
+  assert.equal(restored.seed.movements, 1);
+  assert.equal(restored.seed.unitsAdded, 3);
+
+  const view = await repo.loadView();
+  const berries = view.data.items.filter((item) => item.name === 'Berries');
+  assert.equal(berries.length, 1, 'no duplicate manual item is created');
+  assert.equal(berries[0]!.id, manualKey);
+  assert.equal(berries[0]!.quantity, 5, 'existing 2 plus restored 3');
+  assert.equal(berries[0]!.brand, 'Market');
+
+  const aliceMetadata = (await cachedRecords(store, prodAlice)).filter(
+    (record) =>
+      record.authorDid === ALICE &&
+      record.collection === PANTRY_ITEM_NSID &&
+      record.recordKey === manualKey
+  );
+  assert.equal(
+    aliceMetadata.length,
+    0,
+    'merge keeps the existing shared metadata instead of writing new metadata'
+  );
+});
+
 test('malformed backups and parse failures reject safely without changing shared data', async () => {
   assert.equal(parseSharedBackup('not json'), null);
   assert.equal(parseSharedBackup('{}'), null);
