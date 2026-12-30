@@ -93,6 +93,8 @@ export interface ActivePantryRepository {
   getShoppingIds(): string[];
   getSharedRepository(): SharedPantryRepository | null;
   getSharedScope(): SyncScope | null;
+  /** Shared cache/outbox store for the active shared scope (null in local-only). */
+  getSharedStore(): KeyValueStore | null;
   findByBarcode(barcode: string): PantryItem | undefined;
   createItem(
     input: PantryCreateInput,
@@ -803,6 +805,10 @@ export function createActiveRepository(
 
     getSharedScope(): SyncScope | null {
       return active.kind === 'shared' ? active.scope : null;
+    },
+
+    getSharedStore(): KeyValueStore | null {
+      return active.kind === 'shared' ? store : null;
     },
 
     findByBarcode(barcode: string): PantryItem | undefined {
