@@ -398,7 +398,13 @@
         aria-hidden="true"
       >
         <Icon
-          name={view.tone === 'error' ? 'alert' : view.tone === 'warn' ? 'clock' : 'archive'}
+          name={view.tone === 'error'
+            ? 'alert'
+            : view.tone === 'warn'
+              ? 'clock'
+              : view.signedInNoSpace
+                ? 'check-circle'
+                : 'archive'}
           size={21}
         />
       </div>
@@ -409,7 +415,7 @@
     </div>
   {/if}
 
-  {#if view.mode !== 'shared' || view.needsSignIn}
+  {#if (view.mode !== 'shared' && !view.signedInNoSpace) || view.needsSignIn}
     <div class="connect-block">
       {#if hasSignIn}
         <form class="connect-form" on:submit|preventDefault={handleSignInSubmit}>
@@ -686,7 +692,7 @@
   .sync-icon.error { background: #fbe1dc; color: #9e3526; }
   .sync-copy { min-width: 0; }
   .sync-copy strong { display: block; font-size: 0.92rem; color: var(--ink); }
-  .sync-copy p { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+  .sync-copy p { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
   .sync-details {
     margin: 0;
     display: flex;

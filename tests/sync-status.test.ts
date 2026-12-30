@@ -38,11 +38,41 @@ test('local-only is the inert default and needs no account', () => {
   assert.equal(view.showRefresh, false);
   assert.equal(view.canRefresh, false);
   assert.equal(view.needsSignIn, false);
+  assert.equal(view.signedInNoSpace, false);
   assert.equal(view.accountDid, null);
   assert.equal(view.spaceUri, null);
   assert.equal(view.lastSyncLabel, 'Not synced yet');
   assert.equal(view.pendingLabel, '0 changes');
   assert.match(view.detail, /No account is needed/);
+});
+
+test('signed-in local-only status confirms the account and guides to Space setup instead of sign-in', () => {
+  const view = describeHouseholdSyncStatus(
+    { ...LOCAL_ONLY_HOUSEHOLD_SYNC, accountDid: 'did:plc:alice' },
+    NOW
+  );
+  assert.equal(view.mode, 'local-only');
+  assert.equal(view.badge, 'Signed in');
+  assert.equal(view.tone, 'ok');
+  assert.equal(view.signedInNoSpace, true);
+  assert.match(view.headline, /Signed in to AT Protocol/);
+  assert.match(view.detail, /did:plc:alice/);
+  assert.match(view.detail, /Create a private household Space or join one/i);
+  assert.equal(view.needsSignIn, false);
+  assert.equal(view.showRefresh, false);
+
+  const failed = describeHouseholdSyncStatus(
+    { mode: 'local-only', accountDid: 'did:plc:alice', errorKind: 'config' },
+    NOW
+  );
+  assert.equal(failed.signedInNoSpace, false);
+  assert.equal(failed.badge, 'Setup issue');
+
+  const shared = describeHouseholdSyncStatus(
+    { mode: 'shared', accountDid: 'did:plc:alice' },
+    NOW
+  );
+  assert.equal(shared.signedInNoSpace, false);
 });
 
 test('local-only initial load failure surfaces a status issue while local pantry stays usable', () => {
@@ -254,8 +284,9 @@ test('household sync UI keeps the refresh visible label accessible and shows sig
   const refreshTag = refreshButton.match(/<button[^>]*>/s)?.[0] ?? '';
   assert.match(refreshButton, /Refresh now/);
   assert.doesNotMatch(refreshTag, /aria-label=/);
-  assert.match(source, /view\.mode !== 'shared' \|\| view\.needsSignIn/);
+  assert.match(source, /\(view\.mode !== 'shared' && !view\.signedInNoSpace\) \|\| view\.needsSignIn/);
   assert.match(source, /view\.needsSignIn\s*\?\s*'Sign in again for household sync'/);
+  assert.match(source, /view\.signedInNoSpace/);
 });
 
 test('HouseholdSyncSection resubscribes and reloads when the service prop changes', () => {

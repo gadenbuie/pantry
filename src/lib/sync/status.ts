@@ -72,6 +72,8 @@ export interface HouseholdSyncStatusView {
   showRefresh: boolean;
   canRefresh: boolean;
   needsSignIn: boolean;
+  /** Signed in with a valid Pantry scope, but no household Space connected yet. */
+  signedInNoSpace: boolean;
   accountDid: string | null;
   spaceUri: string | null;
   lastSyncLabel: string;
@@ -269,8 +271,11 @@ export function describeHouseholdSyncStatus(
     errorKind !== null ||
     (typeof snapshot.error === 'string' && snapshot.error.trim().length > 0) ||
     failedCount > 0;
+  const signedInNoSpace =
+    mode === 'local-only' && accountDid !== null && errorKind === null && !hasError;
   const base = {
     mode,
+    signedInNoSpace,
     accountDid,
     spaceUri,
     lastSyncLabel: formatLastSync(lastSyncAt, now),
@@ -309,6 +314,18 @@ export function describeHouseholdSyncStatus(
         tone: 'error',
         headline: 'Couldn’t read household sync status',
         detail: 'Household sync status is unavailable right now. Your pantry still works locally and stays in this browser.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
+    if (signedInNoSpace) {
+      return {
+        ...base,
+        badge: 'Signed in',
+        tone: 'ok',
+        headline: 'Signed in to AT Protocol',
+        detail: `Signed in as ${accountDid}. Create a private household Space or join one to turn on shared sync; your local pantry stays on this device until then.`,
         showRefresh: false,
         canRefresh: false,
         needsSignIn: false
