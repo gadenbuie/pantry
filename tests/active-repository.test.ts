@@ -666,6 +666,40 @@ test('launch auth failures keep source/kind, pause transient restores in local v
   assert.equal(auth.errorSource, 'restore');
 });
 
+test('sessions without Pantry Space scope fail as config and clear stale DID markers', async () => {
+  const harness = makeHarness();
+  const { active } = harness;
+  const authKey = storageKeysForProfile('prod').authSession;
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const viaLaunch = await active.applyLaunchAuthState({
+    phase: 'signed-in',
+    source: 'restore',
+    session: { did: ALICE, hasPantryScope: false }
+  });
+  assert.equal(viaLaunch.mode, 'local-only');
+  assert.equal(viaLaunch.errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+  assert.equal(harness.sharedCreations.count, 0);
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const connected = await active.connectHousehold({
+    accountDid: ALICE,
+    spaceUri: SPACE_A,
+    hasPantryScope: false
+  });
+  assert.equal(connected, false);
+  assert.equal(active.getStatus().mode, 'local-only');
+  assert.equal(active.getStatus().errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+
+  harness.storage.localStorage.setItem(authKey, ALICE);
+  const viaSession = await active.setSession({ did: ALICE, hasPantryScope: false });
+  assert.equal(viaSession.mode, 'local-only');
+  assert.equal(viaSession.errorKind, 'config');
+  assert.equal(harness.storage.localStorage.getItem(authKey), null);
+});
+
 test('active store and shopping facades follow the current mode through one contract', async () => {
   const harness = makeHarness();
   const { active, localPantry } = harness;

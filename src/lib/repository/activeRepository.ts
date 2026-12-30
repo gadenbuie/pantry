@@ -367,6 +367,15 @@ export function createActiveRepository(
   let active: ActivePantryState = { kind: 'local' };
   let disposed = false;
 
+  function clearSavedAuthMarker(): void {
+    if (!storage) return;
+    try {
+      storage.removeItem(storageKeysForProfile(profile).authSession);
+    } catch {
+      // Storage failures never block the local-only fallback.
+    }
+  }
+
   function publishStatus(): void {
     if (active.kind === 'shared') {
       statusStore.set({
@@ -584,6 +593,7 @@ export function createActiveRepository(
       return false;
     }
     if (input.hasPantryScope === false) {
+      clearSavedAuthMarker();
       session = null;
       fallbackLocal('config', 'Sign-in did not grant the Pantry household Space permission.');
       return false;
@@ -621,6 +631,7 @@ export function createActiveRepository(
       return get(statusStore);
     }
     if (input.hasPantryScope === false) {
+      clearSavedAuthMarker();
       session = null;
       fallbackLocal('config', 'Sign-in did not grant the Pantry household Space permission.');
       return get(statusStore);
@@ -677,6 +688,7 @@ export function createActiveRepository(
     }
     if (status === 'failed') {
       const kind = launchAuthErrorKind(state.error?.kind);
+      if (state.error?.code === 'missing_pantry_scope') clearSavedAuthMarker();
       if (kind === 'auth') {
         return await setSignedOutFailure({
           kind,

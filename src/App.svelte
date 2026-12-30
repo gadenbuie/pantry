@@ -211,6 +211,7 @@
         hasPantryScope: result.session.hasPantryScope
       });
       if (!result.session.hasPantryScope) {
+        clearSavedAuthDid();
         throw new Error('Sign-in did not include the Pantry household Space permission.');
       }
       return;

@@ -352,6 +352,26 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
     return { status: 'failed', source, session: null, error: normalized };
   }
 
+  function missingPantryScopeError(): AuthError {
+    return new AuthError({
+      kind: 'config',
+      code: 'missing_pantry_scope',
+      retryable: false,
+      message: 'Sign-in did not grant the Pantry household Space permission.'
+    });
+  }
+
+  function completeSession(
+    session: AuthSessionProfile,
+    source: LaunchAuthSource
+  ): LaunchAuthResult {
+    if (!session || session.hasPantryScope === false) {
+      clearSavedAuthDid(storage);
+      return failedResult(source, missingPantryScopeError(), null);
+    }
+    return signedInResult(session, source);
+  }
+
   function restoreWithDid(did: string): Promise<AuthSessionProfile> {
     return serviceInstance().restore(did, {
       refresh: options.refreshOnRestore ?? 'auto'
@@ -369,7 +389,7 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
     ready = (async (): Promise<LaunchAuthResult> => {
       try {
         const result = await serviceInstance().handleCallback(callback.params);
-        return signedInResult(result.session, 'callback');
+        return completeSession(result.session, 'callback');
       } catch (error) {
         return failedResult('callback', normalizeAuthError(error), null);
       }
@@ -379,7 +399,7 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
     ready = (async (): Promise<LaunchAuthResult> => {
       try {
         const session = await restoreWithDid(savedDid);
-        return signedInResult(session, 'restore');
+        return completeSession(session, 'restore');
       } catch (error) {
         const normalized = normalizeAuthError(error);
         if (normalized.kind === 'session') clearSavedAuthDid(storage);
@@ -400,20 +420,9 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
     source: LaunchAuthSource = 'restore'
   ): boolean {
     if (!session || session.hasPantryScope === false) {
-      const error = new AuthError({
-        kind: 'config',
-        code: 'missing_pantry_scope',
-        retryable: false,
-        message: 'Sign-in did not grant the Pantry household Space permission.'
-      });
       clearSavedAuthDid(storage);
       sessionEpoch += 1;
-      setState({ phase: 'failed', source, session: null, error, did: null });
-      logAuthFailure(
-        logger,
-        source === 'callback' ? 'callback-failed' : 'restore-failed',
-        error
-      );
+      failedResult(source, missingPantryScopeError(), null);
       return false;
     }
     sessionEpoch += 1;
@@ -443,7 +452,7 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
         if (epoch !== sessionEpoch) {
           return { status: 'local-only', source: null, session: null, error: null };
         }
-        return signedInResult(session, 'restore');
+        return completeSession(session, 'restore');
       } catch (caught) {
         const normalized = normalizeAuthError(caught);
         if (normalized.kind === 'session') clearSavedAuthDid(storage);

@@ -454,6 +454,60 @@ test('transient restore failures can retry from the saved DID when back online',
   assert.equal(await configHandle.retryRestore(), null, 'config failures wait for setup repair');
 });
 
+test('callback and restore sessions without the Pantry Space scope fail as config and clear the DID marker', async () => {
+  const noScopeProfile = makeProfile(DID, {
+    scope: 'atproto',
+    hasPantryScope: false
+  });
+
+  const callbackService = new FakeAuthService();
+  callbackService.callbackResult = { session: noScopeProfile, state: 's1' };
+  const callbackStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const callbackCtx = createContext({ hash: '#state=s1&code=c1' });
+  const callbackLog = captureLogger();
+  const callbackHandle = createLaunchAuthInit({
+    location: callbackCtx.location,
+    history: callbackCtx.history,
+    storage: callbackStorage.storage,
+    service: callbackService,
+    logger: callbackLog.logger
+  });
+  const callbackResult = await callbackHandle.ready;
+  assert.equal(callbackResult.status, 'failed');
+  assert.equal(callbackResult.source, 'callback');
+  assert.equal(callbackResult.error?.kind, 'config');
+  assert.equal(callbackResult.error?.code, 'missing_pantry_scope');
+  assert.equal(callbackResult.session, null);
+  assert.equal(callbackHandle.getState().phase, 'failed');
+  assert.equal(callbackHandle.getState().session, null);
+  assert.equal(callbackStorage.map.has(STORAGE_KEYS.authSession), false);
+  assert.equal(callbackStorage.calls.some((call) => call.op === 'set'), false);
+  assert.equal(callbackLog.entries[0]?.code, 'missing_pantry_scope');
+
+  const restoreService = new FakeAuthService();
+  restoreService.restoreResult = noScopeProfile;
+  const restoreStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const restoreCtx = createContext();
+  const restoreLog = captureLogger();
+  const restoreHandle = createLaunchAuthInit({
+    location: restoreCtx.location,
+    history: restoreCtx.history,
+    storage: restoreStorage.storage,
+    service: restoreService,
+    logger: restoreLog.logger
+  });
+  const restoreResult = await restoreHandle.ready;
+  assert.equal(restoreResult.status, 'failed');
+  assert.equal(restoreResult.source, 'restore');
+  assert.equal(restoreResult.error?.kind, 'config');
+  assert.equal(restoreResult.error?.code, 'missing_pantry_scope');
+  assert.equal(restoreHandle.getState().phase, 'failed');
+  assert.equal(restoreStorage.map.has(STORAGE_KEYS.authSession), false);
+  assert.equal(restoreStorage.calls.some((call) => call.op === 'remove'), true);
+  assert.equal(restoreLog.entries[0]?.event, 'restore-failed');
+  assert.equal(restoreLog.entries[0]?.code, 'missing_pantry_scope');
+});
+
 test('callback failure cleans the URL, logs safely, stores nothing, and continues local-only', async () => {
   const service = new FakeAuthService();
   service.callbackError = callbackError();
