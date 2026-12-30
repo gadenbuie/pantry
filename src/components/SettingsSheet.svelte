@@ -17,6 +17,7 @@
   import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
   import type { SeedSource } from '../lib/sync/seed';
   import type { SeedChoiceService } from '../lib/sync/seedChoice';
+  import type { JsonDownloader, LeaveSyncService } from '../lib/sync/exitUi';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
@@ -44,6 +45,13 @@
   export let seedLocalItems: SeedSource | null = null;
   export let seedOnline: boolean | null = null;
   export let seedOperationId: string | null = null;
+  // Optional leave/sign-out exit wiring; absent props keep the exit flow inert.
+  export let leaveService: LeaveSyncService | null = null;
+  export let onSignOut: (() => void | Promise<void>) | null = null;
+  export let leavePdsHost: string | null = null;
+  export let leaveDownload: JsonDownloader | null = null;
+  export let reseedOperationId: string | null = null;
+  export let leaveOpen = false;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -148,6 +156,12 @@
     seedLocalItems={seedLocalItems ?? $pantry}
     {seedOnline}
     {seedOperationId}
+    {leaveService}
+    {onSignOut}
+    {leavePdsHost}
+    {leaveDownload}
+    {reseedOperationId}
+    bind:leaveOpen
   />
 
   <h3>Backup & restore</h3>

@@ -704,7 +704,11 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
   assert.match(section, /id=\{joinOpen \? 'household-join-flow' : 'household-join-flow'\}|id="household-join-flow"/);
   assert.match(section, /<JoinSpaceFlow/);
   assert.match(section, /checkApproval=\{joinCheckApproval\}/);
-  assert.match(section, /onApproved=\{onJoinApproved\}/);
+  assert.match(
+    section,
+    /onApproved=\{handleJoinApproved\}/,
+    'join approval flows through the seed-offer wrapper that calls onJoinApproved first'
+  );
   assert.match(section, /onClose=\{\(\) => \(joinOpen = false\)\}/);
   assert.match(section, /Joining a household Space isn’t connected on this device yet/);
   assert.match(
