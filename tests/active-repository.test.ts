@@ -551,6 +551,60 @@ test('seed and leave services operate on the active shared scope and keep local 
   assert.deepEqual(localPantry.load(), localBefore, 're-seed never mutates local data');
 });
 
+test('shared-mode backup import merges through the active repository and keeps local data untouched', async () => {
+  const harness = makeHarness();
+  const { active, localPantry, store } = harness;
+  await active.createItem({ name: 'Local Coffee' }, 2, 'manual');
+  const localBefore = JSON.stringify(localPantry.load());
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  await active.createItem({ name: 'Existing Oats', barcode: OATS_BARCODE }, 1, 'scan');
+
+  const backup = {
+    version: 1,
+    exportedAt: '2026-12-30T12:00:00.000Z',
+    profile: 'prod',
+    items: [
+      { id: 'bc-4006381333931', name: 'Backup Oats', barcode: OATS_BARCODE, quantity: 2 },
+      { id: 'bc-96385074', name: 'Backup Corn', barcode: CORN_BARCODE, quantity: 3 }
+    ],
+    movements: []
+  };
+  const imported = await active.importData(backup, { operationId: 'shared-import-1' });
+  assert.equal(imported.ok, true, imported.ok ? '' : imported.error.message);
+  const oats = active.getData().items.find((item) => item.barcode === OATS_BARCODE)!;
+  const corn = active.getData().items.find((item) => item.barcode === CORN_BARCODE)!;
+  assert.equal(oats.name, 'Existing Oats', 'merge keeps existing shared metadata');
+  assert.equal(oats.quantity, 3, 'existing quantity 1 plus imported quantity 2');
+  assert.equal(corn.name, 'Backup Corn');
+  assert.equal(corn.quantity, 3);
+  assert.equal(JSON.stringify(localPantry.load()), localBefore, 'shared restore never mutates local data');
+
+  const outboxKeys = await store.listKeys(scopePrefix(scopeAliceA));
+  const cacheKeys = await store.listKeys(cachePrefix(scopeAliceA));
+  assert.ok(outboxKeys.length > 0 && cacheKeys.length > 0);
+
+  const repeated = await active.importData(backup, { operationId: 'shared-import-1' });
+  assert.equal(repeated.ok, true);
+  assert.equal(
+    active.getData().items.find((item) => item.barcode === OATS_BARCODE)!.quantity,
+    3,
+    'retrying the same import operation is idempotent'
+  );
+  assert.equal(
+    active.getData().items.find((item) => item.barcode === CORN_BARCODE)!.quantity,
+    3
+  );
+
+  const invalid = await active.importData({ items: 'nope' });
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) assert.equal(invalid.error.code, 'invalid-input');
+
+  // Leaving shared mode returns to the untouched local pantry.
+  await active.disconnect();
+  assert.equal(active.getData().items[0].name, 'Local Coffee');
+  assert.equal(active.getData().items[0].quantity, 2);
+});
+
 test('persists the active Space per profile and restores it through launch auth state', async () => {
   const storage = installFakeStorage();
   const initialStore = new InMemoryKeyValueStore();
@@ -731,9 +785,8 @@ test('active store and shopping facades follow the current mode through one cont
     () => pantryFacade.replaceData(emptyData()),
     /local-only mode/
   );
-  const sharedImport = await active.importData({ version: 1, items: [], movements: [] });
-  assert.equal(sharedImport.ok, false);
-  if (!sharedImport.ok) assert.equal(sharedImport.error.code, 'unsupported');
+  const sharedImport = await active.importData({ version: 1, items: [], movements: [] }, { operationId: 'facade-empty-import' });
+  assert.equal(sharedImport.ok, true);
   assert.equal(localPantry.load().items[0].name, 'Coffee');
 
   await shoppingFacade.clear();

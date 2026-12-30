@@ -423,6 +423,17 @@ test('SettingsSheet binds shared copy and keeps reset actions local-only', () =>
   assert.match(settings, /copy\.privacyTitle/);
   assert.match(settings, /copy\.privacyNote/);
   assert.match(settings, /\{#if !sharedMode\}\s*<h3 class="spaced">Try or reset<\/h3>/);
+  assert.match(settings, /copy\.backupNote/);
+  assert.match(settings, /copy\.importLabel/);
+  assert.match(settings, /copy\.importDetail/);
+  assert.match(settings, /on:click=\{\(\) => importInput\.click\(\)\}/);
+  assert.match(settings, /\(event\) => importData|on:change=\{importData\}/);
+  assert.match(settings, /copy\.importSuccessTitle/);
+  assert.doesNotMatch(
+    settings,
+    /\{#if !sharedMode\}\s*<button[^>]*on:click=\{\(\) => importInput\.click\(\)\}/,
+    'shared-mode backup import is wired instead of hidden'
+  );
   assert.match(app, /<SettingsSheet[\s\S]*?syncMode=\{syncStatus\.mode\}/);
 });
 

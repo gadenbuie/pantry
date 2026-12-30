@@ -144,8 +144,8 @@ export function createActivePantryFacade(repository: ActivePantryRepository) {
       await unwrap(repository.replaceData(next));
     },
 
-    async importData(raw: unknown): Promise<PantryData> {
-      return await unwrap(repository.importData(raw));
+    async importData(raw: unknown, options?: { operationId?: string }): Promise<PantryData> {
+      return await unwrap(repository.importData(raw, options));
     },
 
     async loadDemo(): Promise<void> {

@@ -87,7 +87,13 @@
       const parsed = sanitizeData(JSON.parse(await file.text()));
       if (!parsed) throw new Error('Invalid pantry file');
       await activePantry.importData(parsed);
-      toasts.push({ text: `Imported ${parsed.items.length} pantry items` }, 3000);
+      toasts.push(
+        {
+          text: copy.importSuccessTitle(parsed.items.length),
+          ...(copy.importSuccessDetail ? { detail: copy.importSuccessDetail } : {})
+        },
+        sharedMode ? 4200 : 3000
+      );
       onClose();
     } catch {
       toasts.push({ text: "Couldn't import that file", detail: 'Choose a Pantry JSON backup.' });
@@ -194,14 +200,12 @@
       <span><strong>Export backup</strong><small>{copy.exportDetail}</small></span>
       <Icon name="chevron-right" size={18} />
     </button>
-    {#if !sharedMode}
-      <button type="button" class="setting-action" on:click={() => importInput.click()}>
-        <Icon name="upload" size={20} />
-        <span><strong>Import backup</strong><small>Replaces what's currently saved here</small></span>
-        <Icon name="chevron-right" size={18} />
-      </button>
-      <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
-    {/if}
+    <button type="button" class="setting-action" on:click={() => importInput.click()}>
+      <Icon name="upload" size={20} />
+      <span><strong>{copy.importLabel}</strong><small>{copy.importDetail}</small></span>
+      <Icon name="chevron-right" size={18} />
+    </button>
+    <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
   </div>
 
   {#if !sharedMode}

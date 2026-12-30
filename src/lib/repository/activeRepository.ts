@@ -13,7 +13,7 @@ import {
   type HouseholdSyncService,
   type HouseholdSyncSnapshot
 } from '../sync/status.ts';
-import { fail, type RepositoryResult } from './pantryRepository.ts';
+import { fail, ok, type RepositoryResult } from './pantryRepository.ts';
 import {
   assertSyncScope,
   type SyncScope
@@ -43,11 +43,11 @@ import {
   type SharedShoppingRepository
 } from './sharedShoppingRepository.ts';
 import type { SyncShoppingRepository } from './shoppingRepository.ts';
-import { exportSharedPantryBackup } from '../sync/backup.ts';
+import { exportSharedPantryBackup, restoreSharedBackup } from '../sync/backup.ts';
 import { exportOwnRecords, reSeedNewSpace } from '../sync/exit.ts';
 import type { LeaveSyncService } from '../sync/exitUi.ts';
 import { seedSharedPantry, type SeedApplyResult, type SeedSource } from '../sync/seed.ts';
-import type { SeedChoiceService } from '../sync/seedChoice.ts';
+import { createSeedOperationId, type SeedChoiceService } from '../sync/seedChoice.ts';
 import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from '../types.ts';
 
 export type ActiveRepositoryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -123,7 +123,10 @@ export interface ActivePantryRepository {
     batchId: string
   ): Promise<RepositoryResult<ApplyScanQueueResult>>;
   replaceData(next: PantryData): Promise<RepositoryResult<void>>;
-  importData(raw: unknown): Promise<RepositoryResult<PantryData>>;
+  importData(
+    raw: unknown,
+    options?: { operationId?: string }
+  ): Promise<RepositoryResult<PantryData>>;
   loadDemo(): Promise<RepositoryResult<void>>;
   connectHousehold(input: {
     accountDid: string;
@@ -953,16 +956,30 @@ export function createActiveRepository(
       );
     },
 
-    async importData(raw: unknown): Promise<RepositoryResult<PantryData>> {
+    async importData(
+      raw: unknown,
+      importOptions?: { operationId?: string }
+    ): Promise<RepositoryResult<PantryData>> {
       if (active.kind === 'local') {
         return localPantry.importData(raw);
       }
       const parsed = sanitizeData(raw);
       if (!parsed) return fail<PantryData>('invalid-input', 'Invalid pantry data');
-      return fail<PantryData>(
-        'unsupported',
-        'Importing a backup is only available in local-only mode while shared restore is connected.'
-      );
+      const operationId =
+        typeof importOptions?.operationId === 'string' && importOptions.operationId.trim()
+          ? importOptions.operationId.trim()
+          : createSeedOperationId(options.now ? options.now() : Date.now());
+      const restored = await restoreSharedBackup(active.repo, parsed, {
+        operationId,
+        ...(options.now ? { now: options.now } : {}),
+        ...(options.random ? { random: options.random } : {})
+      });
+      if (!restored.ok) {
+        return restored.error.cause !== undefined
+          ? fail<PantryData>(restored.error.code, restored.error.message, restored.error.cause)
+          : fail<PantryData>(restored.error.code, restored.error.message);
+      }
+      return ok<PantryData>(restored.value.data);
     },
 
     async loadDemo(): Promise<RepositoryResult<void>> {
