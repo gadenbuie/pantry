@@ -499,6 +499,43 @@ test('failure stays pending for retry and an in-flight crash is recoverable with
   assert.deepEqual(await restartedMaxOne.listReady(aliceProd, now + 1_000_000), []);
 });
 
+test('crash on the final allowed attempt is never listed ready or restarted in flight', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 60_000;
+  const options = {
+    store,
+    now: () => now,
+    random: fixedRandom(6),
+    maxAttempts: 1,
+    inFlightLeaseMs: 100
+  };
+  const outbox = new Outbox(options);
+  const entry = await outbox.enqueue(aliceProd, {
+    operation: 'put',
+    collection: PANTRY_COLLECTIONS.movement,
+    recordKey: 'mov-final-crash',
+    record: movementRecord(now)
+  });
+  const inFlight = await outbox.markInFlight(aliceProd, entry.id, now);
+  assert.equal(inFlight.attempts, 1);
+
+  const afterCrash = new Outbox(options);
+  const ready = await afterCrash.listReady(aliceProd, now + 100);
+  assert.deepEqual(ready, [], 'expired final-attempt in-flight entry is omitted from ready list');
+  assert.equal(isOutboxEntryReady(inFlight, now + 100, 1), false);
+  await assert.rejects(() => afterCrash.markInFlight(aliceProd, entry.id, now + 100), /not ready/);
+  const stored = await afterCrash.get(aliceProd, entry.id);
+  assert.equal(stored?.status, 'in_flight');
+  assert.equal(stored?.attempts, 1, 'refused restart does not increment attempts past maxAttempts');
+
+  const recovered = await afterCrash.recoverInFlight(aliceProd, now + 100);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].status, 'failed');
+  assert.equal(recovered[0].exhausted, true);
+  assert.equal(recovered[0].attempts, 1);
+  assert.deepEqual(await afterCrash.listReady(aliceProd, now + 1_000_000), []);
+});
+
 test('outbox rejects invalid scopes, operations, keys, authors, and corrupt persisted values safely', async () => {
   const store = new InMemoryKeyValueStore();
   const outbox = new Outbox({ store, now: () => 50_000, random: fixedRandom(8) });

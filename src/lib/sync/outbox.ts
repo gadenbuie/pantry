@@ -102,12 +102,21 @@ export function compareOutboxEntries(
   return compareText(a.id, b.id);
 }
 
-/** True when an entry may be attempted at `now`. */
+/**
+ * True when an entry may be attempted at `now`. Entries that already reached
+ * `maxAttempts` are never ready, including an entry left `in_flight` by a
+ * crash on its final allowed attempt.
+ */
 export function isOutboxEntryReady(
-  entry: Pick<OutboxEntry, 'enqueuedAt' | 'status' | 'nextAttemptAt' | 'inFlightUntil' | 'exhausted'>,
-  now: number
+  entry: Pick<
+    OutboxEntry,
+    'enqueuedAt' | 'status' | 'attempts' | 'nextAttemptAt' | 'inFlightUntil' | 'exhausted'
+  >,
+  now: number,
+  maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS
 ): boolean {
   if (entry.exhausted) return false;
+  if (entry.attempts >= maxAttempts) return false;
   if (entry.status === 'in_flight') {
     return (entry.inFlightUntil ?? 0) <= now;
   }
@@ -401,17 +410,18 @@ export class Outbox {
   /**
    * Entries ready to attempt at `now`, sorted deterministically. Retry-delayed
    * and exhausted entries are omitted; an expired in-flight lease is included
-   * so a crash mid-flight cannot strand an entry.
+   * so a crash mid-flight cannot strand an entry, unless that interrupted
+   * attempt already used the final allowed attempt.
    */
   async listReady(scope: SyncScope, now = this.clock()): Promise<OutboxEntry[]> {
     const entries = await this.list(scope);
-    return entries.filter((entry) => isOutboxEntryReady(entry, now));
+    return entries.filter((entry) => isOutboxEntryReady(entry, now, this.maxAttempts));
   }
 
   /** Transition a ready entry to in-flight and record the attempt start. */
   async markInFlight(scope: SyncScope, entryId: string, now = this.clock()): Promise<OutboxEntry> {
     const entry = await this.requireEntry(scope, entryId);
-    if (!isOutboxEntryReady(entry, now)) {
+    if (!isOutboxEntryReady(entry, now, this.maxAttempts)) {
       throw new Error(`Outbox entry is not ready: ${entryId}`);
     }
     const updated: OutboxEntry = {
