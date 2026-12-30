@@ -732,7 +732,6 @@
     box-shadow: none;
     box-sizing: border-box;
   }
-  .link-input { font-size: 0.82rem; }
   .link-input:focus, .text-input:focus {
     outline: 2px solid var(--green);
     outline-offset: 2px;

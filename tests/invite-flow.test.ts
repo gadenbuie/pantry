@@ -235,9 +235,34 @@ test('CreateSpaceFlow uses injectable SpaceService boundary to create/invite/app
   assert.match(linkInputTag, /readonly/);
   assert.match(linkInputTag, /on:focus=.*select\(\)/);
   assert.match(source, /\.link-input, \.text-input \{[\s\S]*?font-size: 1rem/);
+  const style = source.match(/<style[^>]*>([\s\S]*?)<\/style>/)?.[1] ?? '';
+  for (const className of ['link-input', 'text-input']) {
+    const effectivePx = effectiveInputFontSizePx(style, className);
+    assert.ok(
+      effectivePx !== null && effectivePx >= 16,
+      `.${className} effective font-size must be >= 16px (1rem) to avoid iOS focus zoom, got ${effectivePx}px`
+    );
+  }
   assert.match(source, /appearance: none/);
   assert.match(source, /min-height: 48px/);
 });
+
+/** Resolve the effective font-size (px) for an input element with `mono` + className classes. */
+function effectiveInputFontSizePx(style: string, className: string): number | null {
+  const css = style.replace(/\/\*[\s\S]*?\*\//g, '');
+  const matching = new Set([`.${className}`, '.mono', `.${className}.mono`]);
+  let effective: number | null = null;
+  for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = rule[1].split(',').map((part) => part.trim());
+    if (!selectors.some((selector) => matching.has(selector))) continue;
+    const declared = rule[2].match(/(?:^|;)\s*font-size\s*:\s*([^;]+)/);
+    if (!declared) continue;
+    const value = declared[1].trim();
+    if (value.endsWith('rem')) effective = Number.parseFloat(value) * 16;
+    else if (value.endsWith('px')) effective = Number.parseFloat(value);
+  }
+  return effective;
+}
 
 test('HouseholdSyncSection and SettingsSheet mount the authority flow behind injectable props', () => {
   const section = readFileSync(
