@@ -1,6 +1,6 @@
 # Pantry — Scan & Track
 
-A simple, phone-first pantry tracker built with Svelte 5, TypeScript, and Vite. Track quantities, scan barcodes to put groceries away or use them, check stock at the store, see low/out-of-stock items, and estimate weekly usage.
+A simple, phone-first pantry tracker built with Svelte 5, TypeScript, and Vite. Track quantities, scan barcodes to put groceries away or use them, check stock at the store, see low/out-of-stock items, and estimate weekly usage. Pantry is **local-only by default** with no account required; optional shared household sync uses AT Protocol Spaces and each member's own PDS account.
 
 ## Run locally (HTTP and self-signed HTTPS on LAN)
 
@@ -44,12 +44,14 @@ Android instructions vary by OS: install the `.crt` file as a CA certificate fro
 
 ## Where data is stored (and dev vs production data)
 
-The server **only serves static app files**. Pantry items, quantities, history, and the pending Put away scan queue (`pantry-dev-scan-queue-v1` / `pantry-prod-scan-queue-v1`) are stored in the **browser's `localStorage` on the device you use the app on**:
+The server **only serves static app files**. By default Pantry is **local-only**: pantry items, quantities, history, the pending Put away scan queue (`pantry-dev-scan-queue-v1` / `pantry-prod-scan-queue-v1`), shopping-list picks, and the product lookup cache live in the **browser's `localStorage` on the device you use the app on**. No account or sync server is involved.
 
 - Data entered in the phone browser lives on the phone, under that website's browser storage.
 - Data entered in desktop Chrome/Safari lives on the computer, not in a shared database file on the server.
 - Browsers partition `localStorage` by **exact origin**: scheme + hostname + port. `http://localhost:5174`, `https://192.168.1.20:8443`, and `https://gmba.local:8443` are three different origins.
 - Installed iOS Home Screen web apps and ordinary Safari tabs can use separate storage containers. Pick one way to open your personal pantry and stick with it; use JSON backup export/import to move between containers or devices.
+
+When **shared household sync** is turned on in Settings, shared records are cached in **IndexedDB** (database `pantry-sync-v1`, object store `key-value`) under keys namespaced by data profile + signed-in account DID + household Space URI (`src/lib/sync/namespaces.ts`). A durable **outbox** in the same IndexedDB database holds pending shared writes until each member's PDS confirms them. Shared mode never overwrites the local-only `localStorage` keys: switching back to local-only, signing out, or any auth/activation failure restores the untouched local pantry. The active Space per profile (`pantry-{dev,prod}-household-space-v1`) and the launch-auth DID marker (`pantry-{dev,prod}-atproto-auth-v1`) are stored in `localStorage`. IndexedDB and OAuth sign-in sessions follow the same origin/container isolation as `localStorage`: an installed Home Screen app and a Safari tab can have separate shared caches and sign-in sessions, so open an invite and sign in in the container you intend to use.
 
 On top of browser origin isolation, the app explicitly namespaces its storage keys by data profile (including the product lookup cache):
 
@@ -62,17 +64,49 @@ On top of browser origin isolation, the app explicitly namespaces its storage ke
 
 Practical guidance:
 
-- Use **`npm run lan` + port 8443** as your everyday personal URL. Its fixed port is separate from dev's 5174, and its keys use `pantry-prod-*`.
-- Use `npm run dev` or `npm run dev:lan` (port 5174) for experiments and tests. Both use `pantry-dev-*` keys, and LAN dev shows a visible **Dev data** banner. Settings also displays the current profile, exact origin, and storage key, and its "Clear data" action only clears the active profile.
+- Use **`npm run lan` + port 8443** as your everyday local-only personal URL. Its fixed port is separate from dev's 5174, and its keys use `pantry-prod-*`.
+- Use `npm run dev` or `npm run dev:lan` (port 5174) for experiments and tests. Both use `pantry-dev-*` keys, and LAN dev shows a visible **Dev data** banner. Settings shows **Development data** / **Personal pantry data** (`DEV PROFILE` / `PROD PROFILE`), **Stored in**, **Origin**, and **Storage key** (or **Shared cache** `pantry-sync-v1 (IndexedDB)` in shared mode). In local-only mode its clear action is labeled **Clear development pantry data** or **Clear personal pantry data**; confirming **Clear everything** clears that profile's pantry, history, pending scan queue, and shopping-list picks on this origin only. **Load sample pantry** and clear actions are hidden in shared mode.
 - **Always use the same bookmarked address** for personal data. Switching from `gmba.local` to a raw IP address on the same port changes the browser origin, so the pantry will look empty until you switch back (or import a backup). On Android where `.local` resolution is unreliable, reserve your computer's LAN IP in the router or keep using one consistent IP bookmark.
-- JSON backups are named `pantry-dev-backup-YYYY-MM-DD.json` or `pantry-prod-backup-YYYY-MM-DD.json` and can be imported into either profile.
+- JSON backups are named `pantry-dev-backup-YYYY-MM-DD.json` or `pantry-prod-backup-YYYY-MM-DD.json` and can be imported into either profile. Local-only import **replaces** the active profile's pantry; shared-mode import **merges** into the household pantry (see below).
+
+## Shared household sync (optional)
+
+Shared sync is **opt-in** in **Settings → Household sync** and requires each participating member to have their own AT Protocol account on a PDS (for example a Bluesky account or any compatible PDS provider of the household's choice). Local-only mode stays account-free and works offline. Sign-in, activation, and auth failures (including a launch-time restore failure) fall back to the untouched local pantry; network or sync failures while a Space is active keep the cached shared view, leave queued changes on this device, and show error/retry status until sync recovers.
+
+Shared sync authenticates against the stable public HTTPS origin configured in `src/lib/atproto/config.ts` (`https://pantry.grrrck.xyz/`, mirrored by `public/client-metadata.json`). Local LAN servers (`npm run dev`, `npm run dev:lan`, `npm run lan`) remain local-only: OAuth callback handling and session restore only run on that exact public origin. Publishing the static site, custom domain/DNS, and Pantry Lexicons is a separate operator setup step and is not performed by the local instructions above.
+
+### Set up a household
+
+1. **Sign in.** In **Settings → Household sync**, enter your AT Protocol handle or DID (for example `alice.bsky.social`) and choose **Sign in**. Official browser OAuth opens your provider in a full-page redirect and returns to the Pantry address; Pantry requests only `atproto` plus its household Space permissions. If sign-in fails or is cancelled, local-only mode is unchanged.
+2. **Create the household Space (one authority).** Choose **Create private household Space** (the button changes to **Manage household Space** once a Space exists), confirm the non-public policy notice, and create it. The Space uses a non-public policy (public read off, public write off); only the authority can add or remove members.
+3. **Invite a member.** Copy or share the invite link shown for the Space. The other person opens it (or opens **Settings → Household sync → Join a household Space** and pastes it), signs in in the same browser container they will use, and copies their member DID from **Share your member DID with the authority**.
+4. **Approve the member.** On the authority's device, paste the member's DID under **Add member by DID** and approve it. Members can be removed only after inline confirmation. The joining member sees pending, approved, rejected, revoked, expired, or offline states.
+5. **Choose seed/merge.** After creating a Space (authority) or being approved (member), opt to **Seed the household pantry** / **Leave the household pantry empty** as authority, or **Merge your local items** / **Start from the shared pantry** as a member. These choices require an explicit selection before confirming, and writing choices are blocked while offline. Seeding or merging reads a snapshot of your local items and never changes or discards them; **Seed/merge local items** reopens the choice later. Merge adds your quantities to matching shared items while keeping existing shared details, and adds new items with metadata and an opening stock movement. Retrying the same choice is idempotent.
+
+### Sync behavior and freshness
+
+- **Foreground polling only.** There is no Pantry-operated sync server, Web Push, WebSocket, or background sync. While signed in to a shared Space, the app flushes pending writes and pulls remote records on launch, when it returns to the foreground, when the browser comes back online, on a gentle foreground interval (about 45 seconds), and when you tap **Refresh now**. The other phone may be up to tens of seconds behind and no notifications are sent.
+- **Offline-first.** Scans, uses, edits, undos, Put away batch commits, and shopping picks apply immediately to the cached shared view and queue in IndexedDB. On reconnect or the next foreground trigger they flush to your own PDS; pulls reconcile all active writers' records. Unflushed local changes are protected from being overwritten or pruned. The Settings card shows **Account DID**, **Household Space**, **Last sync**, **Waiting to sync**, and **Needs attention** when changes have permanently failed after retries; a **Sign in again** action recovers expired sessions without losing local data or queued changes.
+- **Additive stock model.** Shared items are keyed by barcode (or a stable manual key), metadata merges deterministically, and quantity is derived by folding append-only stock-change movements in timestamp/author/record-key order rather than overwriting a single shared quantity. Concurrent offline uses clamp at zero and converge, Put away batches are idempotent by `batchId`, and Undo reverses the exact movement it references without creating stock when the original change had no effect. See the [AT Protocol sync overview](docs/design/overviews/atproto-sync.md) and [invariants](docs/design/invariants.md).
+- **Privacy and PDS boundary.** A non-public Space is not broadcast to the public atproto firehose or public internet, but household records (items, stock changes, shopping picks) are stored on each member's chosen PDS host, which **can read them**. There is no client-side end-to-end encryption in v1; households choose which PDS provider to use. Access in v1 is the non-public policy plus the explicit member list (client attestation is not assumed). The static app host serves only app assets and OAuth metadata; product lookup still sends only barcode/product queries to Open Food Facts, never pantry history.
+- **Independent manual items.** Barcoded items refer to the same key on both phones. Two barcode-free manual items created independently with different keys can appear as duplicates in the shared view until edited or removed.
+- **Backup in shared mode.** **Export backup** downloads the current folded household view from this device's cache (works offline) as the same Pantry JSON shape; **Import and merge backup** merges items and quantities through the same seed/merge path, adds only records authored by your account, keeps existing shared metadata, and never deletes or rewrites another member's records or another member's authored data. Malformed files are rejected without changing shared state. Local-only import keeps its replace behavior.
+
+### Leave, sign out, and exit
+
+Open **Settings → Household sync → Leave or sign out** (the **Leave household sync** sheet):
+
+- **Download household backup** saves the current folded view offline from cached records (strictly failing rather than exporting partial/empty data); **Import and merge backup** is also available from Settings.
+- **Download own records** exports only records authored by your account (raw record data plus schema/URI metadata) from this device's cached records, working offline. The export is marked partial if the cached records could not be read completely; credentials are never included. (The underlying `exportOwnRecords` helper can optionally refresh from a supplied Space transport, but the shipped sheet leaves that transport unwired.)
+- **Sign out and leave Space** requires confirmation (**Sign out and leave**), clears this device's session and active Space, returns the app to local-only storage, and keeps your local pantry, pending Put away scans, and shopping list untouched. It does not delete records already stored in the Space or on the PDS.
+- **If the authority leaves or deactivates**, the Space may stop working, and records authored only by an unavailable member may no longer be readable. Your recovery path is to export your own records and use **Re-seed a new Space**, which creates a new Space, seeds your current folded pantry view as your own authored metadata/opening movements, and leaves old Space and local data untouched. Space deletion is not auto-purged from this device's cache or outbox.
 
 Other commands:
 
 ```bash
 npm run check     # TypeScript + Svelte diagnostics
-npm test          # Unit tests for pantry logic, scan queue/batch commit, lookup caching, and profile keys
-npm run build     # Production build in dist/
+npm test          # node:test suite: pantry logic, scan queue/batch commit, lookup caching, profiles, shared sync, invites, backups/exit, and lexicon validation
+npm run build     # Production build in dist/ (also validates dist/client-metadata.json and PWA precache manifest)
 npm run preview   # HTTP preview on localhost:4173 (testing only; separate origin from npm run lan)
 ```
 
@@ -84,15 +118,19 @@ npm run preview   # HTTP preview on localhost:4173 (testing only; separate origi
 - **Shop & check at the store:** Tap **Shop** in the bottom action bar (or the desktop left rail) and choose **Plan** or **Check**. **Check** scans barcodes to show how many are at home without changing counts unless you tap Add/Use. The barcode icon inside the pantry search field (expanded via the search icon in the top toolbar, between `+` and the cart) is a shortcut straight into Check mode.
 - **Grocery planning:** Low/out counts sit in the pantry filter chips, and the **Shopping list** contains **only the items you pick** — nothing is added automatically just because stock is low or out. Tap **Shop → Plan** (or open the cart and choose **Add/remove items** at the bottom): each card's `−`/`+` stepper switches to `N [ ]`, showing pantry stock next to a checkbox. Tap items to check or uncheck them, then use the bottom bar's **Done** or **View list** to finish or copy/share the clean text list (cart badge shows how many items are on your list). New items start with Low-stock warning **off** (threshold `0` — items still show **Out** at `0`); turn on a Low warning only for items you want watched by raising the threshold in review or item details.
 - **Weekly usage:** Open **Settings → Usage & activity** for items consumed in the last 7 days, a rolling 4-week weekly average, and full history with undo. Individual item pace also appears in each item's detail sheet.
-- **Backup:** Settings exports/imports JSON backups. Data is stored in `localStorage` on the device, with no account required. The production build includes a small service worker for offline app-shell loading.
+- **Backup:** Settings exports/imports JSON backups. Local-only data is stored in `localStorage` on the device with no account required, and local-only import replaces the saved pantry. Shared household mode exports the folded household view from cached records (works offline) and imports by merging into the household pantry without deleting or rewriting another member's records. Leaving shared sync also offers a folded backup and an own-records export (see **Leave, sign out, and exit**). The production build includes a small service worker for offline app-shell loading.
 
 ## Dependencies
 
-Runtime dependencies are deliberately minimal:
+Runtime dependencies are deliberately minimal, with no Pantry-operated sync server:
 
 - `svelte` — UI
 - `@zxing/browser` and `@zxing/library` — 1D barcode decoding, loaded lazily
+- `@atproto/oauth-client-browser` — official AT Protocol browser OAuth client for optional shared sync, loaded lazily only when sign-in/callback/restore needs it
+- `@atproto/lex-space` and `@atproto/lex` — official AT Protocol Space and Lexicon SDKs behind the lazy Space/transport adapters, loaded only on shared-sync operations
 - Vite, TypeScript, and `svelte-check` — build tooling
+
+Local-only startup loads no AT Protocol SDK chunk and makes no auth or sync request. Shared sync uses only official AT Protocol packages behind adapter boundaries; tests use fake SDK/HTTP bindings and make no live network calls. Product lookup, barcode rules, and offline scanning behavior are unchanged from the sections above and below.
 
 ### Barcode approach (researched before implementation)
 
