@@ -1,0 +1,398 @@
+import { STORAGE_KEYS } from '../profile.ts';
+import { PANTRY_PUBLIC_ORIGIN } from './config.ts';
+import {
+  createBrowserOAuthSessionService,
+  normalizeAuthError,
+  type AuthError,
+  type AuthErrorKind,
+  type AuthSessionProfile,
+  type AuthSessionService
+} from './oauth.ts';
+
+/**
+ * Query/fragment parameters OAuth 2.1 callbacks carry. `responseMode` is
+ * `fragment`, but query callbacks are still recognized and stripped.
+ */
+const OAUTH_CALLBACK_KEYS = ['state', 'code', 'error', 'error_description', 'iss'] as const;
+
+export type OAuthCallbackSource = 'query' | 'hash';
+export type LaunchAuthSource = 'callback' | 'restore';
+export type LaunchAuthPhase = 'local-only' | 'initializing' | 'signed-in' | 'failed';
+
+export interface OAuthCallbackLocation {
+  origin: string;
+  pathname: string;
+  search: string;
+  hash: string;
+}
+
+export interface OAuthCallbackHistory {
+  replaceState(data: unknown, unused: string, url?: string | URL | null): void;
+}
+
+export interface AuthStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface DetectedOAuthCallback {
+  source: OAuthCallbackSource;
+  params: URLSearchParams;
+}
+
+export interface LaunchAuthState {
+  phase: LaunchAuthPhase;
+  source: LaunchAuthSource | null;
+  session: AuthSessionProfile | null;
+  error: AuthError | null;
+  did: string | null;
+}
+
+export interface LaunchAuthResult {
+  status: 'local-only' | 'signed-in' | 'failed';
+  source: LaunchAuthSource | null;
+  session: AuthSessionProfile | null;
+  error: AuthError | null;
+}
+
+/**
+ * Safe log payload for auth launch failures. It intentionally carries only
+ * normalized classification fields, never URLs, callback params, tokens, or
+ * raw error messages.
+ */
+export interface LaunchAuthLogEntry {
+  event: 'callback-failed' | 'restore-failed';
+  kind: AuthErrorKind;
+  code?: string;
+  status?: number;
+  retryable: boolean;
+  expectedSession: boolean;
+}
+
+export interface LaunchAuthOptions {
+  location?: OAuthCallbackLocation | null;
+  history?: OAuthCallbackHistory | null;
+  storage?: AuthStorageLike | null;
+  /** Injectable session service; never touched on a local-only launch. */
+  service?: AuthSessionService;
+  /** Lazy service factory used only when a callback or saved session exists. */
+  loadService?: () => AuthSessionService;
+  refreshOnRestore?: boolean | 'auto';
+  logger?: (entry: LaunchAuthLogEntry) => void;
+}
+
+export interface LaunchAuthHandle {
+  /** Resolves once launch callback/restore handling settles; never rejects on auth failure. */
+  readonly ready: Promise<LaunchAuthResult>;
+  getState(): LaunchAuthState;
+  /** Svelte-compatible subscription; emits the current state immediately. */
+  subscribe(listener: (state: LaunchAuthState) => void): () => void;
+  /** Lazily creates/returns the shared OAuth service for later sign-in UI. */
+  getService(): AuthSessionService;
+}
+
+function readCallbackParams(raw: string): URLSearchParams | null {
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  if (!params.has('state') || !(params.has('code') || params.has('error'))) return null;
+  const filtered = new URLSearchParams();
+  for (const key of OAUTH_CALLBACK_KEYS) {
+    const value = params.get(key);
+    if (value !== null) filtered.set(key, value);
+  }
+  return filtered;
+}
+
+/**
+ * Detect OAuth callback parameters in a query string or fragment. Unrelated
+ * app query/fragment parameters are not treated as a callback.
+ */
+export function detectOAuthCallback(
+  location: Pick<OAuthCallbackLocation, 'search' | 'hash'>
+): DetectedOAuthCallback | null {
+  const search = location.search.startsWith('?') ? location.search.slice(1) : location.search;
+  const queryParams = readCallbackParams(search);
+  if (queryParams) return { source: 'query', params: queryParams };
+  const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
+  const hashParams = readCallbackParams(hash);
+  if (hashParams) return { source: 'hash', params: hashParams };
+  return null;
+}
+
+/**
+ * Remove only OAuth callback parameters from the callback-bearing part of the
+ * URL. The app pathname and unrelated query/fragment parameters survive.
+ */
+export function stripOAuthCallbackUrl(
+  location: Pick<OAuthCallbackLocation, 'pathname' | 'search' | 'hash'>,
+  source: OAuthCallbackSource
+): string {
+  let { search, hash } = location;
+  if (source === 'query') {
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+    for (const key of OAUTH_CALLBACK_KEYS) params.delete(key);
+    const remaining = params.toString();
+    search = remaining ? `?${remaining}` : '';
+  } else {
+    const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+    for (const key of OAUTH_CALLBACK_KEYS) params.delete(key);
+    const remaining = params.toString();
+    hash = remaining ? `#${remaining}` : '';
+  }
+  return `${location.pathname}${search}${hash}`;
+}
+
+function isValidDid(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 2048 &&
+    value.startsWith('did:') &&
+    !/\s/.test(value)
+  );
+}
+
+function defaultStorage(): AuthStorageLike | null {
+  try {
+    const candidate = (globalThis as { localStorage?: AuthStorageLike }).localStorage;
+    if (
+      candidate &&
+      typeof candidate.getItem === 'function' &&
+      typeof candidate.setItem === 'function' &&
+      typeof candidate.removeItem === 'function'
+    ) {
+      return candidate;
+    }
+  } catch {
+    // Storage can be unavailable (private mode, blocked cookies); stay local-only.
+  }
+  return null;
+}
+
+function defaultLocation(): OAuthCallbackLocation | null {
+  try {
+    const location = (globalThis as { location?: OAuthCallbackLocation }).location;
+    if (location && typeof location.origin === 'string') return location;
+  } catch {
+    // No browser location.
+  }
+  return null;
+}
+
+function defaultHistory(): OAuthCallbackHistory | null {
+  try {
+    const history = (globalThis as { history?: OAuthCallbackHistory }).history;
+    if (history && typeof history.replaceState === 'function') return history;
+  } catch {
+    // No browser history.
+  }
+  return null;
+}
+
+function defaultLogger(entry: LaunchAuthLogEntry): void {
+  const suffix = entry.code ? ` (${entry.code})` : '';
+  console.warn(`[pantry auth] ${entry.event}: ${entry.kind}${suffix}`);
+}
+
+/** Read the persisted active DID marker for this storage profile, if valid. */
+export function readSavedAuthDid(
+  storage: AuthStorageLike | null | undefined = defaultStorage()
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(STORAGE_KEYS.authSession);
+    if (raw === null) return null;
+    const did = raw.trim();
+    return isValidDid(did) ? did : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the active DID marker so the next launch can restore the session. */
+export function saveAuthDid(
+  did: string,
+  storage: AuthStorageLike | null | undefined = defaultStorage()
+): boolean {
+  if (!storage || !isValidDid(did)) return false;
+  try {
+    storage.setItem(STORAGE_KEYS.authSession, did);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Clear the persisted active DID marker; local pantry data is untouched. */
+export function clearSavedAuthDid(
+  storage: AuthStorageLike | null | undefined = defaultStorage()
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(STORAGE_KEYS.authSession);
+  } catch {
+    // Ignore storage failures; local-only operation continues.
+  }
+}
+
+function logAuthFailure(
+  logger: (entry: LaunchAuthLogEntry) => void,
+  event: LaunchAuthLogEntry['event'],
+  error: AuthError
+): void {
+  const entry: LaunchAuthLogEntry = {
+    event,
+    kind: error.kind,
+    retryable: error.retryable,
+    expectedSession: error.expectedSession
+  };
+  if (error.code !== undefined) entry.code = error.code;
+  if (error.status !== undefined) entry.status = error.status;
+  try {
+    logger(entry);
+  } catch {
+    // Logging must never break local-only startup.
+  }
+}
+
+function localOnlyState(): LaunchAuthState {
+  return { phase: 'local-only', source: null, session: null, error: null, did: null };
+}
+
+/**
+ * Non-blocking launch auth entry point. Local-only launches (no OAuth
+ * callback, no persisted session on the exact public origin) never construct
+ * the service, call auth methods, load the SDK, or make a network request.
+ */
+export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAuthHandle {
+  const location = options.location !== undefined ? options.location : defaultLocation();
+  const history = options.history !== undefined ? options.history : defaultHistory();
+  const storage = options.storage !== undefined ? options.storage : defaultStorage();
+  const logger = options.logger ?? defaultLogger;
+
+  let state: LaunchAuthState = localOnlyState();
+  const listeners = new Set<(state: LaunchAuthState) => void>();
+
+  function setState(next: LaunchAuthState): void {
+    state = next;
+    for (const listener of [...listeners]) {
+      try {
+        listener(state);
+      } catch {
+        // Listener failures must not affect startup or other listeners.
+      }
+    }
+  }
+
+  let service: AuthSessionService | null = options.service ?? null;
+  function serviceInstance(): AuthSessionService {
+    if (!service) {
+      if (options.loadService) {
+        service = options.loadService();
+      } else {
+        const activeStorage = storage;
+        service = createBrowserOAuthSessionService({
+          onSessionDeleted: (did) => {
+            if (readSavedAuthDid(activeStorage) === did) clearSavedAuthDid(activeStorage);
+          }
+        });
+      }
+    }
+    return service;
+  }
+
+  const onPublicOrigin = location !== null && location.origin === PANTRY_PUBLIC_ORIGIN;
+  const callback = onPublicOrigin && location ? detectOAuthCallback(location) : null;
+  const savedDid = onPublicOrigin ? readSavedAuthDid(storage) : null;
+
+  let ready: Promise<LaunchAuthResult>;
+
+  if (callback && location) {
+    const cleanedUrl = stripOAuthCallbackUrl(location, callback.source);
+    try {
+      history?.replaceState(null, '', cleanedUrl);
+    } catch {
+      // URL cleanup is best-effort; never block the callback or local app.
+    }
+    setState({ phase: 'initializing', source: 'callback', session: null, error: null, did: null });
+    ready = (async (): Promise<LaunchAuthResult> => {
+      try {
+        const result = await serviceInstance().handleCallback(callback.params);
+        saveAuthDid(result.session.did, storage);
+        setState({
+          phase: 'signed-in',
+          source: 'callback',
+          session: result.session,
+          error: null,
+          did: result.session.did
+        });
+        return { status: 'signed-in', source: 'callback', session: result.session, error: null };
+      } catch (error) {
+        const normalized = normalizeAuthError(error);
+        setState({ phase: 'failed', source: 'callback', session: null, error: normalized, did: null });
+        logAuthFailure(logger, 'callback-failed', normalized);
+        return { status: 'failed', source: 'callback', session: null, error: normalized };
+      }
+    })();
+  } else if (savedDid) {
+    setState({ phase: 'initializing', source: 'restore', session: null, error: null, did: savedDid });
+    ready = (async (): Promise<LaunchAuthResult> => {
+      try {
+        const session = await serviceInstance().restore(savedDid, {
+          refresh: options.refreshOnRestore ?? 'auto'
+        });
+        saveAuthDid(session.did, storage);
+        setState({
+          phase: 'signed-in',
+          source: 'restore',
+          session,
+          error: null,
+          did: session.did
+        });
+        return { status: 'signed-in', source: 'restore', session, error: null };
+      } catch (error) {
+        const normalized = normalizeAuthError(error);
+        if (normalized.kind === 'session') clearSavedAuthDid(storage);
+        setState({ phase: 'failed', source: 'restore', session: null, error: normalized, did: null });
+        logAuthFailure(logger, 'restore-failed', normalized);
+        return { status: 'failed', source: 'restore', session: null, error: normalized };
+      }
+    })();
+  } else {
+    ready = Promise.resolve({ status: 'local-only', source: null, session: null, error: null });
+  }
+
+  return {
+    ready,
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      try {
+        listener(state);
+      } catch {
+        // Ignore initial listener errors.
+      }
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getService: () => serviceInstance()
+  };
+}
+
+let appLaunchAuth: LaunchAuthHandle | null = null;
+
+/**
+ * Start the single app-wide launch auth check. Safe to call once from
+ * `main.ts`; subsequent calls return the same handle for Settings UI.
+ */
+export function startAppLaunchAuth(options: LaunchAuthOptions = {}): LaunchAuthHandle {
+  if (!appLaunchAuth) appLaunchAuth = createLaunchAuthInit(options);
+  return appLaunchAuth;
+}
+
+/** Access the shared launch auth handle after startup, if it has started. */
+export function getAppLaunchAuth(): LaunchAuthHandle | null {
+  return appLaunchAuth;
+}
