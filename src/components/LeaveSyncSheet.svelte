@@ -134,6 +134,7 @@
     reSeedSuccess = null;
     try {
       const backup = await service.exportFoldedBackup();
+      if (destroyed) return;
       const prepared = prepareFoldedBackupDownload(backup);
       if (!prepared) {
         errorView = describeLeaveSyncError('backup', { code: 'invalid-input' }, { online: effectiveOnline });
@@ -160,6 +161,7 @@
     reSeedSuccess = null;
     try {
       const backup = await service.exportOwnRecords();
+      if (destroyed) return;
       const prepared = prepareOwnRecordsDownload(backup);
       if (!prepared) {
         errorView = describeLeaveSyncError('own-records', { code: 'invalid-input' }, { online: effectiveOnline });

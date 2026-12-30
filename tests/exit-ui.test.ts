@@ -578,6 +578,16 @@ test('LeaveSyncSheet is unwired-safe, confirms sign-out, exports with guarded do
   assert.match(source, /downloadJsonFile/);
   assert.match(source, /service\.exportFoldedBackup\(\)/);
   assert.match(source, /service\.exportOwnRecords\(\)/);
+  assert.match(
+    source,
+    /const backup = await service\.exportFoldedBackup\(\);\s*if \(destroyed\) return;\s*const prepared = prepareFoldedBackupDownload/,
+    'unmounted leave sheet must not start a household backup download'
+  );
+  assert.match(
+    source,
+    /const backup = await service\.exportOwnRecords\(\);\s*if \(destroyed\) return;\s*const prepared = prepareOwnRecordsDownload/,
+    'unmounted leave sheet must not start an own-records download'
+  );
   assert.match(source, /service\.reSeedNewSpace\(\{ operationId: runOperationId \}\)/);
   assert.match(source, /onSignOut \?\? \(authService \? \(\) => authService\.signOut\(\) : null\)/);
   assert.match(source, /if \(!actions\.canRequestLeave \|\| busyAction\) return;[\s\S]*?confirmLeave = true;/);
