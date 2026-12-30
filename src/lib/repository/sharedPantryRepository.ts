@@ -212,18 +212,64 @@ export function createSharedPantryRepository(
     return run;
   }
 
-  async function readRecords(): Promise<SharedRecords> {
-    const metadata: ItemMetadataRecord[] = [];
-    const movements: StockMovementRecord[] = [];
-    const picks: ShoppingPickRecord[] = [];
+  function emptyRecords(): SharedRecords {
+    return { metadata: [], movements: [], picks: [] };
+  }
 
+  function appendCachedRecord(records: SharedRecords, parsed: unknown): void {
+    const entry = parseCachedSpaceRecord(parsed);
+    if (!entry) return;
+    const coordinates = { authorDid: entry.authorDid, recordKey: entry.recordKey };
+    try {
+      switch (entry.collection) {
+        case PANTRY_RECORD_COLLECTIONS.item:
+          records.metadata.push(wireToItemMetadata(entry.record, coordinates));
+          break;
+        case PANTRY_RECORD_COLLECTIONS.movement:
+          records.movements.push(wireToMovement(entry.record, coordinates));
+          break;
+        case PANTRY_RECORD_COLLECTIONS.shoppingPick:
+          records.picks.push(wireToShoppingPick(entry.record, coordinates));
+          break;
+      }
+    } catch {
+      // Malformed wire payload or coordinates: ignore this cached record.
+    }
+  }
+
+  /**
+   * Strict pre-read for writes: storage failures propagate so a write never
+   * mistakes an unreadable cache for an empty pantry.
+   */
+  async function readRecordsStrict(): Promise<SharedRecords> {
+    const records = emptyRecords();
+    const keys = await store.listKeys(prefix);
+    for (const key of keys) {
+      const raw = await store.get(key);
+      if (raw === undefined) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      appendCachedRecord(records, parsed);
+    }
+    return records;
+  }
+
+  /**
+   * Tolerant read path for load/subscribe: storage failures fall back to an
+   * empty view so local-only UI stays usable, while corrupt entries are skipped.
+   */
+  async function readRecordsTolerant(): Promise<SharedRecords> {
+    const records = emptyRecords();
     let keys: string[] = [];
     try {
       keys = await store.listKeys(prefix);
     } catch {
-      return { metadata, movements, picks };
+      return records;
     }
-
     for (const key of keys) {
       let raw: string | undefined;
       try {
@@ -238,38 +284,27 @@ export function createSharedPantryRepository(
       } catch {
         continue;
       }
-      const entry = parseCachedSpaceRecord(parsed);
-      if (!entry) continue;
-      const coordinates = { authorDid: entry.authorDid, recordKey: entry.recordKey };
-      try {
-        switch (entry.collection) {
-          case PANTRY_RECORD_COLLECTIONS.item:
-            metadata.push(wireToItemMetadata(entry.record, coordinates));
-            break;
-          case PANTRY_RECORD_COLLECTIONS.movement:
-            movements.push(wireToMovement(entry.record, coordinates));
-            break;
-          case PANTRY_RECORD_COLLECTIONS.shoppingPick:
-            picks.push(wireToShoppingPick(entry.record, coordinates));
-            break;
-        }
-      } catch {
-        // Malformed wire payload or coordinates: ignore this cached record.
-      }
+      appendCachedRecord(records, parsed);
     }
-
-    return { metadata, movements, picks };
+    return records;
   }
 
-  async function refreshCore(): Promise<SharedPantryView> {
-    const records = await readRecords();
+  async function refreshCoreStrict(): Promise<SharedPantryView> {
+    const records = await readRecordsStrict();
+    const view = buildSharedPantryView(records);
+    viewStore.set(view);
+    return view;
+  }
+
+  async function refreshCoreTolerant(): Promise<SharedPantryView> {
+    const records = await readRecordsTolerant();
     const view = buildSharedPantryView(records);
     viewStore.set(view);
     return view;
   }
 
   function refresh(): Promise<SharedPantryView> {
-    return serialize(refreshCore);
+    return serialize(refreshCoreTolerant);
   }
 
   function latestMetadataFor(records: SharedRecords, itemKey: ItemKey): ItemMetadataRecord | null {
@@ -332,14 +367,14 @@ export function createSharedPantryRepository(
     } catch (error) {
       // The operations are durable in the outbox; refresh whatever cache state exists.
       try {
-        await refreshCore();
+        await refreshCoreStrict();
       } catch {
         // Ignore refresh failure while reporting the cache write failure.
       }
       throw error;
     }
 
-    const view = await refreshCore();
+    const view = await refreshCoreStrict();
     return { entries, view };
   }
 
@@ -410,7 +445,7 @@ export function createSharedPantryRepository(
           if (!itemKey) {
             return fail<PantryCreateResult>('invalid-input', 'Invalid barcode for shared item key');
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const merged = mergeAllItemMetadata(records.metadata);
           if (merged.has(itemKey)) {
             return fail<PantryCreateResult>('conflict', `Pantry item already exists: ${itemKey}`);
@@ -481,7 +516,7 @@ export function createSharedPantryRepository(
           if (typeof id !== 'string' || !id) {
             return fail<PantryItem | null>('invalid-input', 'Invalid pantry item id');
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const merged = mergeAllItemMetadata(records.metadata).get(id as ItemKey);
           if (!merged) return ok<PantryItem | null>(null);
           const latest = latestMetadataFor(records, merged.itemKey);
@@ -541,7 +576,7 @@ export function createSharedPantryRepository(
           if (!isMovementSource(source)) {
             return fail<Movement | null>('invalid-input', `Invalid movement source: ${String(source)}`);
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const merged = mergeAllItemMetadata(records.metadata).get(id as ItemKey);
           if (!merged) {
             return fail<Movement | null>('not-found', `Pantry item not found: ${id}`);
@@ -580,7 +615,7 @@ export function createSharedPantryRepository(
           if (typeof id !== 'string' || !id) {
             return fail<boolean>('invalid-input', 'Invalid pantry item id');
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const merged = mergeAllItemMetadata(records.metadata).get(id as ItemKey);
           if (!merged) return ok(false);
           const latest = latestMetadataFor(records, merged.itemKey);
@@ -623,7 +658,7 @@ export function createSharedPantryRepository(
           if (slash <= 0 || slash === movementId.length - 1) return ok(false);
           const authorDid = movementId.slice(0, slash);
           const recordKey = movementId.slice(slash + 1);
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const target = records.movements.find(
             (entry) => entry.authorDid === authorDid && entry.recordKey === recordKey
           );
@@ -666,7 +701,7 @@ export function createSharedPantryRepository(
           if (typeof selected !== 'boolean') {
             return fail<string[]>('invalid-input', 'Shopping pick selected must be a boolean');
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           if (!mergeAllItemMetadata(records.metadata).has(id)) {
             return fail<string[]>('not-found', `Pantry item not found: ${id}`);
           }
@@ -688,7 +723,7 @@ export function createSharedPantryRepository(
           if (typeof id !== 'string' || !isItemKey(id)) {
             return fail<string[]>('invalid-input', `Invalid pantry item key: ${String(id)}`);
           }
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           if (!mergeAllItemMetadata(records.metadata).has(id)) {
             return fail<string[]>('not-found', `Pantry item not found: ${id}`);
           }
@@ -709,12 +744,12 @@ export function createSharedPantryRepository(
     clearShoppingPicks(): Promise<RepositoryResult<string[]>> {
       return serialize(async () => {
         try {
-          const records = await readRecords();
+          const records = await readRecordsStrict();
           const selectedKeys = [...mergeShoppingPicks(records.picks).values()]
             .filter((pick) => pick.selected)
             .map((pick) => pick.itemKey);
           if (!selectedKeys.length) {
-            const view = await refreshCore();
+            const view = await refreshCoreStrict();
             return ok<string[]>([...view.selectedShoppingIds]);
           }
           const ops = pickOps(

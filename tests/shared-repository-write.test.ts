@@ -594,6 +594,7 @@ class FailingStore implements KeyValueStore {
   private readonly inner = new InMemoryKeyValueStore();
   private puts = 0;
   private readonly shouldFail: (key: string, putIndex: number) => boolean;
+  readonly deletes: Array<{ key: string; existed: boolean }> = [];
 
   constructor(shouldFail: (key: string, putIndex: number) => boolean) {
     this.shouldFail = shouldFail;
@@ -609,7 +610,8 @@ class FailingStore implements KeyValueStore {
     }
     return this.inner.put(key, value);
   }
-  delete(key: string) {
+  async delete(key: string) {
+    this.deletes.push({ key, existed: (await this.inner.get(key)) !== undefined });
     return this.inner.delete(key);
   }
   listKeys(prefix: string) {
@@ -672,7 +674,10 @@ test('failed enqueue returns a storage error and never leaves a phantom optimist
 });
 
 test('multi-record create rolls back earlier outbox entries when a later enqueue fails', async () => {
-  const failing = new FailingStore((_key, index) => index >= 2);
+  // Writes: 1 TID state, 2 metadata entry, 3 movement TID state, 4 movement entry.
+  // Failing on write 4 lets the first (metadata) entry become durable before the
+  // second enqueue fails, so the rollback path actually removes it.
+  const failing = new FailingStore((_key, index) => index >= 4);
   const repo = makeRepo(failing, { now: () => 900_000 });
   const created = await repo.createItem({ name: 'Oats', barcode: '4006381333931' }, 3);
   assert.equal(created.ok, false);
@@ -680,6 +685,11 @@ test('multi-record create rolls back earlier outbox entries when a later enqueue
   assert.deepEqual(await repo.loadView().then((view) => view.data.items), []);
   assert.equal((await cachedRecords(failing, prodAlice)).length, 0);
   assert.equal((await outboxEntries(failing, prodAlice, () => 900_000)).length, 0);
+  const outboxDeletes = failing.deletes.filter((entry) =>
+    entry.key.startsWith(outboxPrefix(prodAlice))
+  );
+  assert.equal(outboxDeletes.length, 1, 'first outbox entry was rolled back');
+  assert.equal(outboxDeletes[0].existed, true, 'rolled-back entry was durable before removal');
 });
 
 test('cache write failure after enqueue keeps the durable outbox operation and reports storage failure', async () => {
@@ -720,6 +730,135 @@ class SelectiveStore implements KeyValueStore {
     return this.inner.clearPrefix(prefix);
   }
 }
+
+class ReadFailingStore implements KeyValueStore {
+  private readonly inner: KeyValueStore;
+  private readonly hooks: {
+    failListKeys?: (prefix: string) => boolean;
+    failGet?: (key: string) => boolean;
+  };
+  constructor(
+    inner: KeyValueStore,
+    hooks: { failListKeys?: (prefix: string) => boolean; failGet?: (key: string) => boolean }
+  ) {
+    this.inner = inner;
+    this.hooks = hooks;
+  }
+  get(key: string) {
+    if (this.hooks.failGet?.(key)) {
+      return Promise.reject(new Error(`simulated read failure for ${key}`));
+    }
+    return this.inner.get(key);
+  }
+  put(key: string, value: string) {
+    return this.inner.put(key, value);
+  }
+  delete(key: string) {
+    return this.inner.delete(key);
+  }
+  listKeys(prefix: string) {
+    if (this.hooks.failListKeys?.(prefix)) {
+      return Promise.reject(new Error(`simulated list failure for ${prefix}`));
+    }
+    return this.inner.listKeys(prefix);
+  }
+  clearPrefix(prefix: string) {
+    return this.inner.clearPrefix(prefix);
+  }
+}
+
+test('storage read failure during write pre-read fails with storage and enqueues nothing', async () => {
+  const inner = new InMemoryKeyValueStore();
+  await putCached(inner, prodAlice, ALICE, OATS_KEY, itemWire({ updatedAt: 1_000 }));
+  await putCached(
+    inner,
+    prodAlice,
+    ALICE,
+    '3jzfcijpj2z2a',
+    movementWire({ itemKey: OATS_KEY, delta: 2, timestamp: 1_000 })
+  );
+  let failLists = false;
+  let failGets = false;
+  const store = new ReadFailingStore(inner, {
+    failListKeys: (prefix) => failLists && prefix === cachePrefix(prodAlice),
+    failGet: (key) => failGets && key.startsWith(cachePrefix(prodAlice))
+  });
+  const repo = makeRepo(store, { now: () => 1_100_000 });
+  assert.equal(byId((await repo.loadView()).data.items, OATS_KEY).quantity, 2);
+
+  for (const mode of ['list', 'get'] as const) {
+    failLists = mode === 'list';
+    failGets = mode === 'get';
+
+    const create = await repo.createItem({ name: 'Replacement Oats', barcode: '4006381333931' }, 5);
+    assert.equal(create.ok, false, `${mode}: create must not overwrite existing metadata`);
+    if (!create.ok) assert.equal(create.error.code, 'storage');
+    const update = await repo.updateItem(OATS_KEY, { name: 'Changed' });
+    assert.equal(update.ok, false, `${mode}: update must not treat cache as missing`);
+    if (!update.ok) assert.equal(update.error.code, 'storage');
+    const adjust = await repo.adjustItem(OATS_KEY, 3);
+    assert.equal(adjust.ok, false, `${mode}: adjust must not mask read failure`);
+    if (!adjust.ok) assert.equal(adjust.error.code, 'storage');
+    const deletion = await repo.deleteItem(OATS_KEY);
+    assert.equal(deletion.ok, false, `${mode}: delete must not report missing item`);
+    if (!deletion.ok) assert.equal(deletion.error.code, 'storage');
+    const undo = await repo.undoMovement(`${ALICE}/3jzfcijpj2z2a`);
+    assert.equal(undo.ok, false, `${mode}: undo must not report a missing movement`);
+    if (!undo.ok) assert.equal(undo.error.code, 'storage');
+    const pick = await repo.toggleShoppingPick(OATS_KEY);
+    assert.equal(pick.ok, false, `${mode}: pick must not report missing item`);
+    if (!pick.ok) assert.equal(pick.error.code, 'storage');
+  }
+
+  assert.equal((await outboxEntries(inner, prodAlice, () => 1_100_000)).length, 0);
+  const cached = await cachedRecords(inner, prodAlice);
+  assert.equal(cached.length, 2, 'cache was not modified by failed pre-reads');
+});
+
+test('refresh read failure after a write returns storage, keeps the outbox entry, and does not publish an empty view', async () => {
+  const inner = new InMemoryKeyValueStore();
+  await putCached(inner, prodAlice, ALICE, OATS_KEY, itemWire({ updatedAt: 1_000 }));
+  await putCached(
+    inner,
+    prodAlice,
+    ALICE,
+    '3jzfcijpj2z2a',
+    movementWire({ itemKey: OATS_KEY, delta: 2, timestamp: 1_000 })
+  );
+  let failListAfter: number | null = null;
+  const store = new ReadFailingStore(inner, {
+    failListKeys: (prefix) => {
+      if (prefix !== cachePrefix(prodAlice) || failListAfter === null) return false;
+      if (failListAfter === 0) {
+        failListAfter = null;
+        return true;
+      }
+      failListAfter -= 1;
+      return false;
+    }
+  });
+  const repo = makeRepo(store, { now: () => 1_200_000 });
+  const published: number[] = [];
+  repo.subscribeView((view) => published.push(view.data.items.length));
+  assert.equal(byId((await repo.loadView()).data.items, OATS_KEY).quantity, 2);
+
+  // Pre-read succeeds (first listKeys), final refresh fails (second listKeys).
+  failListAfter = 1;
+  const adjust = await repo.adjustItem(OATS_KEY, 1);
+  assert.equal(adjust.ok, false);
+  if (!adjust.ok) assert.equal(adjust.error.code, 'storage');
+
+  assert.equal(
+    published.includes(1),
+    true,
+    'the view was never replaced with an empty snapshot during the failed refresh'
+  );
+  const entries = putEntries(await outboxEntries(inner, prodAlice, () => 1_200_000));
+  assert.equal(entries.length, 1, 'outbox entry stays durable after cache write');
+  assert.equal(entries[0].collection, PANTRY_MOVEMENT_NSID);
+  assert.equal((await cachedRecords(inner, prodAlice)).length, 3, 'cache write landed');
+  assert.equal(byId((await repo.loadView()).data.items, OATS_KEY).quantity, 3);
+});
 
 async function keysAndValues(store: KeyValueStore, prefix: string): Promise<Array<[string, string]>> {
   const keys = await store.listKeys(prefix);
