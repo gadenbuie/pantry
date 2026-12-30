@@ -302,11 +302,43 @@ test('Settings Household sync mounts SeedChoiceDialog after create/approval via 
   assert.match(section, /async function handleJoinApproved\(context: JoinApprovalContext\)[\s\S]*?if \(onJoinApproved\) await onJoinApproved\(context\);[\s\S]*?offerSeedChoice\('member'/);
   assert.match(section, /onSpaceCreated=\{handleSpaceCreated\}/);
   assert.match(section, /onApproved=\{handleJoinApproved\}/);
-  assert.match(section, /<SeedChoiceDialog[\s\S]*?role=\{seedRole\}[\s\S]*?localItems=\{seedLocalItems\}[\s\S]*?service=\{seedService\}[\s\S]*?online=\{seedOnline\}[\s\S]*?onClose=\{\(\) => \(seedRole = null\)\}/);
+  assert.match(section, /<SeedChoiceDialog[\s\S]*?role=\{seedDialogRole\}[\s\S]*?localItems=\{seedLocalItems\}[\s\S]*?service=\{seedService\}[\s\S]*?online=\{seedOnline\}[\s\S]*?onClose=\{closeSeedChoice\}/);
   assert.match(section, /if \(countSeedSource\(seedLocalItems\)\.items <= 0\) return;/);
   assert.match(section, /if \(key && seedOfferedKey === key\) return;/);
+  assert.match(section, /export let seedOpen = false/);
+  assert.match(section, /canSeed = Boolean\(seedService\)/);
+  assert.match(section, /seedLabel = seedOpen \? 'Hide seed\/merge choice' : 'Seed\/merge local items'/);
+  assert.match(section, /disabled=\{!canSeed\}/);
+  assert.match(section, /on:click=\{\(\) => \(seedOpen = !seedOpen\)\}/);
+  assert.match(section, /aria-controls=\{canSeed && seedOpen \? 'household-seed-choice' : undefined\}/);
+  assert.match(section, /function inferSeedRole\(\): SeedChoiceRole/);
+  assert.match(section, /function closeSeedChoice\(\): void \{\s*seedOpen = false;\s*seedRole = null;\s*\}/);
+  assert.match(
+    section,
+    /function offerSeedChoice\(role: SeedChoiceRole, key: string\): void \{[\s\S]*?if \(key && seedOfferedKey === key\) return;[\s\S]*?seedRole = role;\s*seedOpen = true;/,
+    'auto-offer still suppresses repeats by context key but opens the bindable dialog'
+  );
   assert.match(settings, /import type \{ SeedChoiceService \}/);
   assert.match(settings, /export let seedService: SeedChoiceService \| null = null/);
   assert.match(settings, /export let seedLocalItems: SeedSource \| null = null/);
-  assert.match(settings, /\{seedService\}[\s\S]*?seedLocalItems=\{seedLocalItems \?\? \$pantry\}[\s\S]*?\{seedOnline\}/);
+  assert.match(settings, /export let seedOpen = false/);
+  assert.match(settings, /\{seedService\}[\s\S]*?seedLocalItems=\{seedLocalItems \?\? \$pantry\}[\s\S]*?\{seedOnline\}[\s\S]*?\{seedOperationId\}[\s\S]*?bind:seedOpen/);
+});
+
+test('seed/merge choice can reopen from Settings without repeating the automatic offer', () => {
+  const section = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(section, /Seed\/merge local items/);
+  assert.match(section, /Seed\/merge choice isn’t connected on this device yet/);
+  assert.match(section, /\{#if seedOpen\}/);
+  assert.match(
+    section,
+    /<SeedChoiceDialog[\s\S]*?role=\{seedDialogRole\}[\s\S]*?onClose=\{closeSeedChoice\}/,
+    'manual and automatic openings share the reopenable dialog state'
+  );
+  assert.match(section, /seedDialogRole = seedRole \?\? inferSeedRole\(\)/);
+  assert.match(section, /if \(!seedOpen && seedRole !== null\) seedRole = null;/);
+  assert.match(section, /SeedChoiceDialog[\s\S]*?onClose=\{closeSeedChoice\}/);
 });

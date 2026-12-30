@@ -61,6 +61,7 @@
   let memberDidInput = '';
   let memberInputError: string | null = null;
   let memberActionError: string | null = null;
+  let memberNoticeError: string | null = null;
   let addingMember = false;
   let removingDid: string | null = null;
   let confirmRemoveDid: string | null = null;
@@ -168,6 +169,11 @@
     void loadMembers(currentSpaceUri);
   }
 
+  function handleClose(): void {
+    if (creating) return;
+    if (onClose) onClose();
+  }
+
   async function handleCreate(): Promise<void> {
     if (!spaceService || !agent || creating || !acknowledged) return;
     if (!effectiveOnline) {
@@ -180,14 +186,17 @@
     notice = null;
     try {
       const created = await spaceService.createSpace(agent, {});
-      if (destroyed) return;
       if (!created || typeof created.uri !== 'string') {
-        createError = 'The Space service did not return a valid household Space.';
+        if (!destroyed) createError = 'The Space service did not return a valid household Space.';
         return;
       }
-      currentSpaceUri = created.uri;
-      membersLoadedFor = null;
-      notice = 'Private household Space created. Share the invite link, then approve the member DID.';
+      if (!destroyed) {
+        currentSpaceUri = created.uri;
+        membersLoadedFor = null;
+        notice = 'Private household Space created. Share the invite link, then approve the member DID.';
+      }
+      // The Space exists on the PDS now; always hand it to the parent even if
+      // this component unmounted while createSpace was in flight.
       if (onSpaceCreated) {
         try {
           await onSpaceCreated(created);
@@ -264,6 +273,7 @@
     if (!spaceService || !agent || !parsedSpace || !isAuthority || addingMember) return;
     memberInputError = null;
     memberActionError = null;
+    memberNoticeError = null;
     notice = null;
     const did = normalizeMemberDid(memberDidInput);
     if (!did) {
@@ -283,17 +293,29 @@
       return;
     }
     addingMember = true;
+    let mutated = false;
     try {
       await spaceService.putMembers(agent, parsedSpace.uri, [{ did, read: true, write: true }]);
-      if (destroyed) return;
-      memberDidInput = '';
-      notice = `Added ${did} with read and write access.`;
-      await loadMembers(parsedSpace.uri);
-      if (onMembersChanged) await onMembersChanged();
+      mutated = true;
+      if (!destroyed) {
+        memberDidInput = '';
+        notice = `Added ${did} with read and write access.`;
+        await loadMembers(parsedSpace.uri);
+      }
     } catch (error) {
       if (!destroyed) memberActionError = applyActionError(error);
     } finally {
       addingMember = false;
+    }
+    if (!mutated || !onMembersChanged) return;
+    try {
+      await onMembersChanged();
+    } catch (error) {
+      if (!destroyed) {
+        const detail =
+          error instanceof Error && error.message ? error.message : 'Something went wrong.';
+        memberNoticeError = `Member added, but refreshing app state failed: ${detail}`;
+      }
     }
   }
 
@@ -301,6 +323,7 @@
     if (!spaceService || !agent || !parsedSpace || !isAuthority || removingDid !== null) return;
     if (did === parsedSpace.authority) return;
     memberActionError = null;
+    memberNoticeError = null;
     notice = null;
     if (!effectiveOnline) {
       memberActionError = applyActionError(null);
@@ -308,22 +331,35 @@
       return;
     }
     removingDid = did;
+    let mutated = false;
     try {
       await spaceService.removeMembers(agent, parsedSpace.uri, [did]);
-      if (destroyed) return;
-      confirmRemoveDid = null;
-      notice = `Removed ${did} from the household.`;
-      await loadMembers(parsedSpace.uri);
-      if (onMembersChanged) await onMembersChanged();
+      mutated = true;
+      if (!destroyed) {
+        confirmRemoveDid = null;
+        notice = `Removed ${did} from the household.`;
+        await loadMembers(parsedSpace.uri);
+      }
     } catch (error) {
       if (!destroyed) memberActionError = applyActionError(error);
     } finally {
       removingDid = null;
     }
+    if (!mutated || !onMembersChanged) return;
+    try {
+      await onMembersChanged();
+    } catch (error) {
+      if (!destroyed) {
+        const detail =
+          error instanceof Error && error.message ? error.message : 'Something went wrong.';
+        memberNoticeError = `Member removed, but refreshing app state failed: ${detail}`;
+      }
+    }
   }
 
   function startRemove(did: string): void {
     memberActionError = null;
+    memberNoticeError = null;
     memberInputError = null;
     notice = null;
     confirmRemoveDid = did;
@@ -353,7 +389,8 @@
         type="button"
         class="icon-btn subtle flow-close"
         aria-label="Close household Space setup"
-        on:click={onClose}
+        on:click={handleClose}
+        disabled={creating}
       >
         <Icon name="close" size={18} />
       </button>
@@ -623,6 +660,9 @@
           {/if}
           {#if memberActionError}
             <p class="flow-error" role="alert">{memberActionError}</p>
+          {/if}
+          {#if memberNoticeError}
+            <p class="flow-error" role="alert">{memberNoticeError}</p>
           {/if}
           {#if notice}
             <p class="flow-status ok" role="status"><Icon name="check-circle" size={16} /> {notice}</p>

@@ -45,6 +45,7 @@
   export let seedLocalItems: SeedSource | null = null;
   export let seedOnline: boolean | null = null;
   export let seedOperationId: string | null = null;
+  export let seedOpen = false;
   // Optional leave/sign-out exit wiring; absent props keep the exit flow inert.
   export let leaveService: LeaveSyncService | null = null;
   export let onSignOut: (() => void | Promise<void>) | null = null;
@@ -156,6 +157,7 @@
     seedLocalItems={seedLocalItems ?? $pantry}
     {seedOnline}
     {seedOperationId}
+    bind:seedOpen
     {leaveService}
     {onSignOut}
     {leavePdsHost}

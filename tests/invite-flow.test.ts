@@ -298,6 +298,72 @@ function effectiveInputFontSizePx(style: string, className: string): number | nu
   return effective;
 }
 
+test('CreateSpaceFlow always hands created Space to parent and blocks close while creating', () => {
+  const source = readFileSync(
+    new URL('../src/components/CreateSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  const handleCreate =
+    source.match(/async function handleCreate\(\): Promise<void> \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(handleCreate, 'handleCreate body found');
+  assert.match(handleCreate, /const created = await spaceService\.createSpace\(agent, \{\}\);/);
+  assert.doesNotMatch(
+    handleCreate,
+    /if \(destroyed\) return;/,
+    'unmounting during createSpace must not drop the created Space'
+  );
+  assert.match(
+    handleCreate,
+    /if \(onSpaceCreated\) \{[\s\S]*?await onSpaceCreated\(created\);/,
+    'the created Space URI is always handed to the parent callback'
+  );
+  assert.match(
+    handleCreate,
+    /if \(!destroyed\) \{[\s\S]*?currentSpaceUri = created\.uri;/,
+    'local view updates stay guarded after unmount'
+  );
+  const closeButton =
+    source.match(
+      /<button[\s\S]*?class="icon-btn subtle flow-close"[\s\S]*?<\/button>/
+    )?.[0] ?? '';
+  assert.match(closeButton, /on:click=\{handleClose\}/);
+  assert.match(closeButton, /disabled=\{creating\}/, 'close is disabled while creating');
+  assert.match(
+    source,
+    /function handleClose\(\): void \{\s*if \(creating\) return;/,
+    'close handler also refuses during an in-flight create'
+  );
+});
+
+test('CreateSpaceFlow catches onMembersChanged failures separately from PDS mutations', () => {
+  const source = readFileSync(
+    new URL('../src/components/CreateSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /let memberNoticeError: string \| null = null;/);
+  assert.match(
+    source,
+    /\{#if memberNoticeError\}\s*<p class="flow-error" role="alert">\{memberNoticeError\}<\/p>\s*\{\/if\}/,
+    'member callback failures render as a distinct notice'
+  );
+  for (const fn of ['handleAddMember', 'handleRemoveMember']) {
+    const body =
+      source.match(new RegExp(`async function ${fn}\\([^)]*\\): Promise<void> \\{[\\s\\S]*?\\n  \\}`))?.[0] ??
+      '';
+    assert.ok(body, `${fn} body found`);
+    assert.doesNotMatch(
+      body,
+      /if \(onMembersChanged\) await onMembersChanged\(\);/,
+      `${fn} does not let callback rejection masquerade as a PDS error`
+    );
+    assert.match(
+      body,
+      /if \(!mutated \|\| !onMembersChanged\) return;\s*try \{\s*await onMembersChanged\(\);\s*\} catch \(error\) \{[\s\S]*?memberNoticeError = `[^`]*refreshing app state failed: /,
+      `${fn} catches onMembersChanged separately with distinct copy`
+    );
+  }
+});
+
 test('HouseholdSyncSection and SettingsSheet mount the authority flow behind injectable props', () => {
   const section = readFileSync(
     new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
