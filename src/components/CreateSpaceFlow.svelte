@@ -116,10 +116,11 @@
     isAuthority &&
     currentSpaceUri &&
     currentSpaceUri !== membersLoadedFor &&
-    !membersLoading &&
     !destroyed
   ) {
     membersLoadedFor = currentSpaceUri;
+    members = [];
+    confirmRemoveDid = null;
     void loadMembers(currentSpaceUri);
   }
 
@@ -140,6 +141,8 @@
     if (!spaceService || !agent) return;
     membersLoading = true;
     membersError = null;
+    members = [];
+    confirmRemoveDid = null;
     try {
       const listed = await spaceService.listMembers(agent, uri);
       if (!destroyed && currentSpaceUri === uri) {
@@ -151,7 +154,7 @@
         membersError = view.message;
       }
     } finally {
-      if (!destroyed) membersLoading = false;
+      if (!destroyed && currentSpaceUri === uri) membersLoading = false;
     }
   }
 
@@ -504,10 +507,10 @@
               </button>
             </div>
           {/if}
-          {#if !membersLoading && !membersError && members.length === 0}
+          {#if membersLoadedFor === currentSpaceUri && !membersLoading && !membersError && members.length === 0}
             <p class="card-note">No members listed yet. Add a member DID below once the other person shares it.</p>
           {/if}
-          {#if members.length > 0}
+          {#if members.length > 0 && membersLoadedFor === currentSpaceUri && !membersError}
             <ul class="member-list">
               {#each members as member (member.did)}
                 <li class="member-row">

@@ -229,6 +229,17 @@ test('CreateSpaceFlow uses injectable SpaceService boundary to create/invite/app
   assert.match(source, /role="alert"/);
   assert.match(source, /Loading members…/);
   assert.match(source, /Creating private Space…/);
+  assert.match(
+    source,
+    /async function loadMembers\(uri: string\)[\s\S]*?members = \[\];[\s\S]*?confirmRemoveDid = null;/,
+    'loadMembers clears stale member rows and inline confirm state before fetching'
+  );
+  assert.match(source, /currentSpaceUri !== membersLoadedFor[\s\S]*?members = \[\];[\s\S]*?confirmRemoveDid = null;/);
+  assert.match(
+    source,
+    /#if members\.length > 0 && membersLoadedFor === currentSpaceUri && !membersError/,
+    'member rows render only for the currently loaded Space URI and not on error'
+  );
   assert.doesNotMatch(source, /qrcode|QRCode|html5-qrcode|qr-code/i, 'no QR dependency');
   assert.doesNotMatch(source, /border:\s*1px/, 'borderless design: no fingernail borders');
   const linkInputTag = source.match(/<input[\s\S]*?id="household-invite-link"[\s\S]*?\/>/)?.[0] ?? '';
