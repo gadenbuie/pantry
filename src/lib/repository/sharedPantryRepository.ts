@@ -717,6 +717,8 @@ export function createSharedPantryRepository(
     op: PendingOp;
     outboxEntry?: OutboxPutEntry;
     cachePresent: boolean;
+    supersededByNewerMetadata: boolean;
+    supersedingEntries: OutboxPutEntry[];
   };
 
   function planOpMatchesOutbox(op: PendingOp, entry: OutboxPutEntry): boolean {
@@ -725,9 +727,29 @@ export function createSharedPantryRepository(
     return canonicalJson(entry.record) === canonicalJson(op.record);
   }
 
+  /** True once a plan op is durable, or a planned metadata op is superseded by newer metadata. */
+  function planOpSatisfied(state: BatchOpState): boolean {
+    return (
+      state.outboxEntry !== undefined ||
+      state.cachePresent ||
+      state.supersededByNewerMetadata
+    );
+  }
+
+  /** Replay current outbox records, never a stale planned metadata record superseded by a newer edit. */
+  function replayEntriesForStates(states: BatchOpState[]): OutboxEntry[] {
+    return states.flatMap((state) => {
+      if (state.supersededByNewerMetadata) return state.supersedingEntries;
+      return state.outboxEntry ? [state.outboxEntry] : [];
+    });
+  }
+
   /**
    * Verify each planned operation is durably present in the outbox or folded
-   * cache. A partial enqueue therefore never counts as a committed batch.
+   * cache. A partial enqueue therefore never counts as a committed batch. An
+   * item metadata plan op is satisfied when authored metadata for the same item
+   * key with a strictly newer `updatedAt` already exists in cache or outbox, so
+   * a retry never re-enqueues or replays stale metadata over a newer edit.
    */
   async function inspectBatchPlan(
     plan: BatchPlan,
@@ -740,15 +762,43 @@ export function createSharedPantryRepository(
     return plan.ops.map((op) => {
       const outboxEntry = putEntries.find((entry) => planOpMatchesOutbox(op, entry));
       let cachePresent = false;
+      let supersededByNewerMetadata = false;
+      let supersedingEntries: OutboxPutEntry[] = [];
       if (op.collection === PANTRY_RECORD_COLLECTIONS.item) {
         const wire = op.record as WireItemRecord;
         const expected = canonicalJson(wire);
+        const plannedUpdatedAt = wire.updatedAt;
         cachePresent = records.metadata.some(
           (record) =>
             record.authorDid === scope.accountDid &&
             record.recordKey === wire.itemKey &&
             canonicalJson(itemMetadataToWire(record)) === expected
         );
+        if (typeof plannedUpdatedAt === 'number' && Number.isFinite(plannedUpdatedAt)) {
+          supersededByNewerMetadata = records.metadata.some(
+            (record) =>
+              record.authorDid === scope.accountDid &&
+              record.recordKey === wire.itemKey &&
+              record.itemKey === wire.itemKey &&
+              record.updatedAt > plannedUpdatedAt
+          );
+          supersedingEntries = putEntries.filter((entry) => {
+            if (
+              entry.collection !== PANTRY_RECORD_COLLECTIONS.item ||
+              entry.recordKey !== wire.itemKey
+            ) {
+              return false;
+            }
+            const record = entry.record as WireItemRecord;
+            return (
+              record.itemKey === wire.itemKey &&
+              typeof record.updatedAt === 'number' &&
+              Number.isFinite(record.updatedAt) &&
+              record.updatedAt > plannedUpdatedAt
+            );
+          });
+          if (supersedingEntries.length) supersededByNewerMetadata = true;
+        }
       } else if (op.collection === PANTRY_RECORD_COLLECTIONS.movement) {
         const expected = canonicalJson(op.record as WireMovementRecord);
         cachePresent = records.movements.some(
@@ -760,7 +810,9 @@ export function createSharedPantryRepository(
       return {
         op,
         ...(outboxEntry ? { outboxEntry } : {}),
-        cachePresent
+        cachePresent,
+        supersededByNewerMetadata,
+        supersedingEntries
       };
     });
   }
@@ -1131,19 +1183,17 @@ export function createSharedPantryRepository(
           }
 
           const states = await inspectBatchPlan(plan, records);
-          const missing = states.filter((state) => !state.outboxEntry && !state.cachePresent);
-          const existingEntries = states.flatMap((state) =>
-            state.outboxEntry ? [state.outboxEntry] : []
-          );
+          const missing = states.filter((state) => !planOpSatisfied(state));
+          const replayEntries = replayEntriesForStates(states);
           if (!missing.length) {
-            await replayBatchEntries(existingEntries);
+            await replayBatchEntries(replayEntries);
             return ok(emptyResult());
           }
 
           const newEntries = await enqueueOps(
             missing.map((state) => state.op)
           );
-          await replayBatchEntries([...existingEntries, ...newEntries]);
+          await replayBatchEntries([...replayEntries, ...newEntries]);
           return ok<ApplyScanQueueResult>({ applied: true, ...plan.result });
         } catch (error) {
           return fail<ApplyScanQueueResult>(
@@ -1164,12 +1214,10 @@ export function createSharedPantryRepository(
           if (!plan) return false;
           const records = await readRecordsStrict();
           const states = await inspectBatchPlan(plan, records);
-          if (states.some((state) => !state.outboxEntry && !state.cachePresent)) {
+          if (states.some((state) => !planOpSatisfied(state))) {
             return false;
           }
-          await replayBatchEntries(
-            states.flatMap((state) => (state.outboxEntry ? [state.outboxEntry] : []))
-          );
+          await replayBatchEntries(replayEntriesForStates(states));
           return true;
         } catch {
           return false;

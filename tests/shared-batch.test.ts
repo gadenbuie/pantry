@@ -622,6 +622,101 @@ test('retry after partial cache write crash repairs missing cached records witho
   assert.equal(view.data.movements.filter((movement) => movement.batchId === batchId).length, 1);
 });
 
+test('newer metadata edit supersedes stale batch plan metadata on retry and commit checks', async () => {
+  let now = 10_000;
+  let failAt: number | null = null;
+  const store = new FailingStore((_key, index) => failAt !== null && index === failAt);
+  const repo = makeRepo(store, { now: () => now });
+  unwrap(
+    await repo.createItem(
+      { name: 'Oats', barcode: OATS_BARCODE, lowThreshold: 1 },
+      0,
+      'scan'
+    )
+  );
+
+  now = 20_000;
+  const batchId = 'batch-newer-edit';
+  const queue = [
+    queued({ key: OATS_BARCODE, barcode: OATS_BARCODE, name: 'Oats Plus', count: 2 })
+  ];
+  // Put 4 saves the batch plan; 5-6 enqueue metadata; 7-8 enqueue movement.
+  // Fail saving the movement entry so rollback removes the planned metadata
+  // cleanly and only the batch plan remains.
+  failAt = 8;
+  const first = await repo.applyScanQueue(queue, batchId);
+  assert.equal(first.ok, false);
+  if (!first.ok) assert.equal(first.error.code, 'storage');
+  const afterFailure = putEntries(await outboxEntries(store, prodAlice, () => now));
+  assert.equal(afterFailure.length, 1, 'only the original createItem metadata entry remains');
+  assert.equal((afterFailure[0]!.record as WireItemRecord).updatedAt, 10_000);
+
+  failAt = null;
+  now = 30_000;
+  unwrap(await repo.updateItem(OATS_KEY, { name: 'Oats Renamed', lowThreshold: 4 }));
+  const editedEntries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  assert.equal(editedEntries.length, 2);
+  const editEntry = editedEntries[1]!;
+  assert.equal((editEntry.record as WireItemRecord).updatedAt, 30_000);
+  assert.equal((editEntry.record as WireItemRecord).name, 'Oats Renamed');
+  assert.equal(
+    await repo.isBatchCommitted(batchId),
+    false,
+    'superseded metadata does not hide the still-missing movement'
+  );
+
+  now = 40_000;
+  const retry = unwrap(await repo.applyScanQueue(queue, batchId));
+  assert.deepEqual(retry, { applied: true, unitsAdded: 2, createdItems: 0, updatedItems: 1 });
+
+  const entries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  const metadataEntries = entries.filter(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).itemKey === OATS_KEY
+  );
+  assert.deepEqual(
+    metadataEntries
+      .map((entry) => (entry.record as WireItemRecord).updatedAt ?? -1)
+      .sort((a, b) => a - b),
+    [10_000, 30_000],
+    'stale planned metadata is not re-enqueued over the newer edit'
+  );
+  const editRecord = metadataEntries.find(
+    (entry) => (entry.record as WireItemRecord).updatedAt === 30_000
+  )!.record as WireItemRecord;
+  assert.equal(editRecord.name, 'Oats Renamed');
+  assert.equal(editRecord.lowThreshold, 4);
+  assert.equal(batchMovements(entries, batchId).length, 1, 'missing movement is still enqueued');
+
+  const view = await repo.loadView();
+  const oats = byId(view.data.items, OATS_KEY);
+  assert.equal(oats.name, 'Oats Renamed');
+  assert.equal(oats.lowThreshold, 4);
+  assert.equal(oats.quantity, 2);
+
+  assert.equal(
+    await repo.isBatchCommitted(batchId),
+    true,
+    'newer metadata supersedes the plan op once the movement exists'
+  );
+
+  // An outbox-acked batch plus a newer edit still counts as committed and
+  // never restores stale plan metadata into cache.
+  const outbox = new Outbox({ store, now: () => now, random: fixedRandom(2) });
+  for (const entry of await outbox.list(prodAlice)) await outbox.ack(prodAlice, entry.id);
+  now = 50_000;
+  unwrap(await repo.updateItem(OATS_KEY, { name: 'Oats Final' }));
+  assert.equal(await repo.isBatchCommitted(batchId), true);
+  for (const entry of await outbox.list(prodAlice)) await outbox.ack(prodAlice, entry.id);
+  assert.equal(await repo.isBatchCommitted(batchId), true);
+  const finalView = await repo.loadView();
+  const finalOats = byId(finalView.data.items, OATS_KEY);
+  assert.equal(finalOats.name, 'Oats Final');
+  assert.equal(finalOats.quantity, 2);
+  assert.equal(finalView.data.movements.filter((movement) => movement.batchId === batchId).length, 1);
+});
+
 test('next load clears a stale local scan queue when the shared batch is committed', async () => {
   const store = new InMemoryKeyValueStore();
   let now = 110_000;
