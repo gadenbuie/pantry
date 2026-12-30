@@ -275,7 +275,7 @@
 <div class="app-shell">
   <aside class="side-nav" aria-label="Pantry and scan actions">
     <button type="button" class="side-brand" on:click={() => { view = 'pantry'; scanMode = null; }}>
-      <img class="logo-badge" src="/icon.svg?v=2" alt="" width="42" height="42" />
+      <img class="logo-badge" src="/icon.svg?v=3" alt="" width="42" height="42" />
       <span><strong>Pantry</strong><small>Scan & track</small></span>
     </button>
 

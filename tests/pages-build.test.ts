@@ -61,6 +61,28 @@ test('production build input excludes LAN certificate material', () => {
   assert.equal(existsSync(resolve(REPO_ROOT, 'public/.lan-certs')), false);
 });
 
+test('app icon assets exist at the root-relative paths referenced by the app and manifest', () => {
+  for (const path of [
+    'public/icon.svg',
+    'public/favicon.ico',
+    'public/icons/favicon-16.png',
+    'public/icons/favicon-32.png',
+    'public/icons/favicon-48.png',
+    'public/icons/apple-touch-icon.png',
+    'public/icons/icon-192.png',
+    'public/icons/icon-512.png',
+    'public/icons/icon-maskable-512.png',
+    'assets/pantry-icon.webp'
+  ]) {
+    assert.equal(existsSync(resolve(REPO_ROOT, path)), true, `${path} must exist`);
+  }
+  const index = readFileSync(resolve(REPO_ROOT, 'index.html'), 'utf8');
+  assert.match(index, /href="\/favicon\.ico"/);
+  assert.match(index, /href="\/icons\/apple-touch-icon\.png"/);
+  const app = readFileSync(resolve(REPO_ROOT, 'src/App.svelte'), 'utf8');
+  assert.match(app, /src="\/icon\.svg\?v=3"/);
+});
+
 test('production build identity uses the git commit for Settings and the service worker cache', () => {
   const config = readFileSync(VITE_CONFIG_FILE, 'utf8');
   assert.match(config, /process\.env\.GITHUB_SHA/);

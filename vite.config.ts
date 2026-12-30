@@ -63,7 +63,7 @@ function offlineAssetManifest(buildCommit: string): Plugin {
           '/',
           '/manifest.webmanifest',
           '/favicon.ico',
-          '/icon.svg?v=2',
+          '/icon.svg?v=3',
           '/icons/apple-touch-icon.png',
           '/icons/icon-192.png',
           '/icons/icon-512.png',
