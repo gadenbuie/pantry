@@ -1,0 +1,13 @@
+{
+  "client_id": "https://pantry.grrrck.xyz/client-metadata.json",
+  "client_name": "Pantry",
+  "client_uri": "https://pantry.grrrck.xyz/",
+  "logo_uri": "https://pantry.grrrck.xyz/icons/icon-192.png",
+  "redirect_uris": ["https://pantry.grrrck.xyz/"],
+  "scope": "atproto space:xyz.grrrck.pantry.space?authority=*&manage=create&manage=update&manage=delete",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "application_type": "web",
+  "dpop_bound_access_tokens": true
+}
