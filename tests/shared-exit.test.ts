@@ -426,6 +426,112 @@ test('transport fetch merges own records, filters foreign authors, and reports p
   assert.match(partial.warnings.join('\n'), /partial outage/);
 });
 
+test('transport malformed own-author records are skipped with warnings and mark the export partial', async () => {
+  const store = new InMemoryKeyValueStore();
+  const validMovement = tid(3_000);
+  const transport = fakeTransport(async () => ({
+    records: [
+      {
+        authorDid: ALICE,
+        collection: PANTRY_ITEM_NSID,
+        recordKey: OATS_KEY,
+        value: { ...itemWire(), itemKey: 'not a valid item key' } as never
+      },
+      {
+        authorDid: ALICE,
+        collection: PANTRY_ITEM_NSID,
+        recordKey: 'bad key with spaces',
+        value: itemWire()
+      },
+      {
+        authorDid: ALICE,
+        collection: 'xyz.grrrck.pantry.unknown' as never,
+        recordKey: OATS_KEY,
+        value: itemWire()
+      },
+      {
+        authorDid: ALICE,
+        collection: PANTRY_MOVEMENT_NSID,
+        recordKey: validMovement,
+        value: movementWire({ timestamp: 3_000 })
+      }
+    ],
+    failures: [],
+    skipped: []
+  }));
+
+  const direct = await fetchOwnTransportRecords(transport, makeAgent(), SPACE_A, ALICE);
+  assert.equal(direct.error, undefined);
+  assert.equal(direct.records.length, 1);
+  assert.equal(direct.records[0].recordKey, validMovement);
+  assert.equal(direct.skipped.length, 3);
+  assert.equal(
+    direct.skipped.every((entry) => entry.authorDid === ALICE && entry.reason),
+    true
+  );
+
+  const backup = await exportOwnRecords({
+    store,
+    scope: prodAlice,
+    transport,
+    agent: makeAgent(),
+    now: 1_700_000_000_000
+  });
+  assert.equal(backup.partial, true);
+  assert.equal(backup.records.length, 1);
+  assert.equal(backup.records[0].recordKey, validMovement);
+  assert.match(backup.warnings.join('\n'), /Transport skipped 3 invalid record/);
+  const json = serializeOwnRecordsBackup(backup);
+  assert.deepEqual(parseOwnRecordsBackup(json), backup);
+});
+
+test('corrupt, malformed, and invalid cached entries make the own-records export partial', async () => {
+  const store = new InMemoryKeyValueStore();
+  const validMovement = tid(2_000);
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    validMovement,
+    movementWire({ timestamp: 2_000 })
+  );
+  const prefix = cachePrefix(prodAlice);
+  await store.put(`${prefix}corrupt`, '{not json');
+  await store.put(
+    `${prefix}malformed`,
+    JSON.stringify({ version: CACHED_SPACE_RECORD_VERSION, authorDid: ALICE })
+  );
+  await store.put(
+    `${prefix}invalid`,
+    JSON.stringify({
+      version: CACHED_SPACE_RECORD_VERSION,
+      authorDid: ALICE,
+      collection: PANTRY_ITEM_NSID,
+      recordKey: 'bad key with spaces',
+      record: itemWire()
+    })
+  );
+
+  const cached = await readOwnCachedRecords(store, prodAlice);
+  assert.equal(cached.complete, false);
+  assert.equal(cached.records.length, 1);
+  assert.equal(cached.records[0].recordKey, validMovement);
+  assert.match(cached.warnings.join('\n'), /corrupt cached record/);
+  assert.match(cached.warnings.join('\n'), /malformed cached record/);
+  assert.match(cached.warnings.join('\n'), /invalid cached record/);
+
+  const backup = await exportOwnRecords({
+    store,
+    scope: prodAlice,
+    now: 1_700_000_000_000
+  });
+  assert.equal(backup.partial, true);
+  assert.equal(backup.records.length, 1);
+  assert.match(backup.warnings.join('\n'), /corrupt cached record/);
+  const json = serializeOwnRecordsBackup(backup);
+  assert.deepEqual(parseOwnRecordsBackup(json), backup);
+});
+
 test('own-record export tolerates cache read failures and marks the export partial', async () => {
   const failingStore: KeyValueStore = {
     async get() {

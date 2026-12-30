@@ -65,7 +65,7 @@ export type OwnRecordsBackup = {
 export type ReadOwnCachedRecordsResult = {
   records: OwnRecordEntry[];
   warnings: string[];
-  /** False when a storage read failed; corrupt individual entries still leave it true. */
+  /** False when a storage read failed or a cached entry was corrupt/malformed. */
   complete: boolean;
 };
 
@@ -244,11 +244,13 @@ export async function readOwnCachedRecords(
     try {
       parsedJson = JSON.parse(raw);
     } catch {
+      complete = false;
       warnings.push('Skipped corrupt cached record entry');
       continue;
     }
     const parsed = parseCachedSpaceRecord(parsedJson);
     if (!parsed) {
+      complete = false;
       warnings.push('Skipped malformed cached record entry');
       continue;
     }
@@ -256,6 +258,7 @@ export async function readOwnCachedRecords(
     if (parsed.authorDid !== scope.accountDid) continue;
     const coordinates = { authorDid: parsed.authorDid, recordKey: parsed.recordKey };
     if (!tryWireToDomain(parsed.record, coordinates)) {
+      complete = false;
       warnings.push(
         `Skipped invalid cached record ${parsed.collection}/${parsed.recordKey}`
       );
@@ -300,9 +303,29 @@ export async function fetchOwnTransportRecords(
       ...(options.signal !== undefined ? { signal: options.signal } : {})
     });
     const records: OwnRecordEntry[] = [];
+    const skipped: SkippedTransportRecord[] = Array.isArray(result.skipped)
+      ? [...result.skipped]
+      : [];
     for (const entry of result.records as readonly TransportRecord[]) {
       if (!entry || entry.authorDid !== accountDid) continue;
-      if (!isPantryCollection(entry.collection)) continue;
+      if (!isPantryCollection(entry.collection)) {
+        skipped.push({
+          authorDid: entry.authorDid,
+          recordKey: entry.recordKey,
+          reason: 'Unsupported record collection'
+        });
+        continue;
+      }
+      const coordinates = { authorDid: entry.authorDid, recordKey: entry.recordKey };
+      if (!tryWireToDomain(entry.value, coordinates)) {
+        skipped.push({
+          authorDid: entry.authorDid,
+          collection: entry.collection,
+          recordKey: entry.recordKey,
+          reason: 'Invalid wire record'
+        });
+        continue;
+      }
       records.push(
         toEntry(
           entry.authorDid,
@@ -318,7 +341,7 @@ export async function fetchOwnTransportRecords(
     return {
       records,
       failures: Array.isArray(result.failures) ? result.failures : [],
-      skipped: Array.isArray(result.skipped) ? result.skipped : []
+      skipped
     };
   } catch (error) {
     return {
@@ -372,6 +395,7 @@ export async function collectOwnRecords(
         }
       }
       if (fetched.skipped.length) {
+        partial = true;
         warnings.push(`Transport skipped ${fetched.skipped.length} invalid record(s)`);
       }
       for (const entry of fetched.records) {
