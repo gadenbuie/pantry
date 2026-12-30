@@ -379,9 +379,15 @@ test('restore failures fall back to local-only; session errors clear the marker 
   });
   const transientResult = await transientHandle.ready;
   assert.equal(transientResult.status, 'failed');
+  assert.equal(transientResult.source, 'restore');
   assert.equal(transientResult.error?.kind, 'transient');
   assert.equal(transientResult.error?.retryable, true);
+  assert.equal(transientResult.session, null);
   assert.equal(transientStorage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(transientHandle.getState().phase, 'failed');
+  assert.equal(transientHandle.getState().source, 'restore');
+  assert.equal(transientHandle.getState().error?.kind, 'transient');
+  assert.equal(transientHandle.getState().did, DID);
   assert.equal(transientLog.entries[0].kind, 'transient');
   assert.equal(transientLog.entries[0].event, 'restore-failed');
 
@@ -395,6 +401,57 @@ test('restore failures fall back to local-only; session errors clear the marker 
   });
   assert.equal((await retryHandle.ready).status, 'signed-in');
   assert.equal(retryService.calls[0].method, 'restore');
+});
+
+test('transient restore failures can retry from the saved DID when back online', async () => {
+  const storage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const service = new FakeAuthService();
+  service.restoreError = new TypeError('Failed to fetch');
+  const ctx = createContext();
+  const handle = createLaunchAuthInit({
+    location: ctx.location,
+    history: ctx.history,
+    storage: storage.storage,
+    service
+  });
+  const failed = await handle.ready;
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error?.kind, 'transient');
+  assert.equal(handle.getState().did, DID);
+
+  service.restoreError = null;
+  const retried = await handle.retryRestore();
+  assert.equal(retried?.status, 'signed-in');
+  assert.equal(retried?.source, 'restore');
+  assert.equal(retried?.session?.did, DID);
+  assert.equal(handle.getState().phase, 'signed-in');
+  assert.equal(handle.getState().session?.did, DID);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(service.calls.filter((call) => call.method === 'restore').length, 2);
+  // Once signed in there is no failed restore left to retry.
+  assert.equal(await handle.retryRestore(), null);
+
+  const configStorage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const configService = new FakeAuthService();
+  configService.restoreError = new AuthError({
+    kind: 'config',
+    code: 'invalid_scope',
+    retryable: false,
+    message: 'invalid_scope'
+  });
+  const configHandle = createLaunchAuthInit({
+    location: createContext().location,
+    history: createContext().history,
+    storage: configStorage.storage,
+    service: configService
+  });
+  const configResult = await configHandle.ready;
+  assert.equal(configResult.status, 'failed');
+  assert.equal(configResult.error?.kind, 'config');
+  assert.equal(configResult.error?.code, 'invalid_scope');
+  assert.equal(configHandle.getState().did, DID);
+  assert.equal(configStorage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(await configHandle.retryRestore(), null, 'config failures wait for setup repair');
 });
 
 test('callback failure cleans the URL, logs safely, stores nothing, and continues local-only', async () => {

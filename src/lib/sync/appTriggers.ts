@@ -376,6 +376,7 @@ export interface AppSyncRepositoryStatus {
   busy?: boolean;
   errorKind?: HouseholdSyncErrorKind | null;
   error?: string | null;
+  errorSource?: string | null;
   lastSyncAt?: number | null;
   pendingOutboxCount?: number;
   online?: boolean;
@@ -443,7 +444,8 @@ function sameSnapshot(a: HouseholdSyncSnapshot, b: HouseholdSyncSnapshot): boole
     a.lastSyncAt === b.lastSyncAt &&
     a.pendingOutboxCount === b.pendingOutboxCount &&
     a.errorKind === b.errorKind &&
-    a.error === b.error
+    a.error === b.error &&
+    a.errorSource === b.errorSource
   );
 }
 
@@ -495,7 +497,8 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
           : latestStatus.lastSyncAt ?? null,
       pendingOutboxCount: latestStatus.pendingOutboxCount ?? 0,
       errorKind,
-      error
+      error,
+      errorSource: latestStatus.errorSource ?? null
     };
   }
 

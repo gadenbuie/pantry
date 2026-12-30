@@ -59,8 +59,10 @@ export interface ActiveSession {
 export interface ActiveLaunchAuthStateLike {
   phase?: string;
   status?: string;
+  source?: string | null;
   session?: ActiveSession | null;
-  error?: { kind?: string; message?: string } | null;
+  error?: { kind?: string; code?: string; message?: string } | null;
+  did?: string | null;
 }
 
 /**
@@ -77,6 +79,8 @@ export interface ActiveRepositoryStatus extends HouseholdSyncSnapshot {
   busy: boolean;
   errorKind: HouseholdSyncErrorKind | null;
   error: string | null;
+  /** Launch-auth phase source behind the current error (`callback` or `restore`), if any. */
+  errorSource: string | null;
   lastSyncAt: number | null;
   pendingOutboxCount: number;
 }
@@ -128,6 +132,7 @@ export interface ActivePantryRepository {
   setSignedOutFailure(error?: {
     kind?: HouseholdSyncErrorKind;
     message?: string;
+    source?: string | null;
   }): Promise<ActiveRepositoryStatus>;
   applyLaunchAuthState(state: ActiveLaunchAuthStateLike): Promise<ActiveRepositoryStatus>;
   setHouseholdSpace(spaceUri: string | null): Promise<ActiveRepositoryStatus>;
@@ -337,6 +342,7 @@ export function createActiveRepository(
   let signedOutFlag = false;
   let errorKind: HouseholdSyncErrorKind | null = null;
   let error: string | null = null;
+  let errorSource: string | null = null;
   let busy = false;
   let pendingOutboxCount = 0;
   let activeToken = 0;
@@ -353,6 +359,7 @@ export function createActiveRepository(
     busy: false,
     errorKind: null,
     error: null,
+    errorSource: null,
     lastSyncAt: null,
     pendingOutboxCount: 0
   });
@@ -370,6 +377,7 @@ export function createActiveRepository(
         busy,
         errorKind,
         error,
+        errorSource,
         lastSyncAt: null,
         pendingOutboxCount
       });
@@ -384,6 +392,7 @@ export function createActiveRepository(
       busy,
       errorKind,
       error,
+      errorSource,
       lastSyncAt: null,
       pendingOutboxCount
     });
@@ -435,12 +444,17 @@ export function createActiveRepository(
   function fallbackLocal(
     kind: HouseholdSyncErrorKind,
     message: string,
-    fallbackOptions: { signedOut?: boolean; clearSession?: boolean } = {}
+    fallbackOptions: {
+      signedOut?: boolean;
+      clearSession?: boolean;
+      errorSource?: string | null;
+    } = {}
   ): void {
     if (fallbackOptions.clearSession) session = null;
     signedOutFlag = fallbackOptions.signedOut ?? false;
     errorKind = kind;
     error = message;
+    errorSource = fallbackOptions.errorSource ?? null;
     busy = false;
     activateLocal();
   }
@@ -509,6 +523,7 @@ export function createActiveRepository(
     busy = true;
     errorKind = null;
     error = null;
+    errorSource = null;
     publishStatus();
 
     try {
@@ -542,6 +557,7 @@ export function createActiveRepository(
       busy = false;
       errorKind = null;
       error = null;
+      errorSource = null;
       if (activationOptions.persistSpace) {
         desiredSpaceUri = scope.spaceUri;
         saveHouseholdSpaceUri(profile, scope.spaceUri, storage);
@@ -590,6 +606,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     return await activateShared(scope, { persistSpace: true });
   }
 
@@ -599,6 +616,7 @@ export function createActiveRepository(
       signedOutFlag = false;
       errorKind = null;
       error = null;
+      errorSource = null;
       activateLocal();
       return get(statusStore);
     }
@@ -612,6 +630,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     if (!desiredSpaceUri) {
       activateLocal();
       return get(statusStore);
@@ -634,12 +653,13 @@ export function createActiveRepository(
   async function setSignedOutFailure(input?: {
     kind?: HouseholdSyncErrorKind;
     message?: string;
+    source?: string | null;
   }): Promise<ActiveRepositoryStatus> {
     session = null;
     fallbackLocal(
       input?.kind ?? 'auth',
       input?.message ?? 'Sign-in could not be restored. Your local pantry is still on this device.',
-      { signedOut: true }
+      { signedOut: true, errorSource: input?.source ?? null }
     );
     return get(statusStore);
   }
@@ -648,6 +668,7 @@ export function createActiveRepository(
     state: ActiveLaunchAuthStateLike
   ): Promise<ActiveRepositoryStatus> {
     const status = state?.status ?? state?.phase;
+    const source = typeof state?.source === 'string' ? state.source : null;
     if (status === 'signed-in' && state.session?.did) {
       return await setSession({
         did: state.session.did,
@@ -656,10 +677,29 @@ export function createActiveRepository(
     }
     if (status === 'failed') {
       const kind = launchAuthErrorKind(state.error?.kind);
-      return await setSignedOutFailure({
-        kind,
-        message: 'Sign-in could not be restored. Your local pantry is still on this device.'
-      });
+      if (kind === 'auth') {
+        return await setSignedOutFailure({
+          kind,
+          message: 'Sign-in could not be restored. Your local pantry is still on this device.',
+          source
+        });
+      }
+      const did =
+        typeof state.did === 'string' && state.did.trim().length > 0 ? state.did.trim() : null;
+      const message =
+        kind === 'config'
+          ? state.error?.code === 'missing_pantry_scope'
+            ? 'Sign-in did not grant the Pantry household Space permission.'
+            : 'Household sync setup needs attention. Your local pantry is still on this device.'
+          : kind === 'transient' || kind === 'offline'
+            ? 'Household sync couldn’t restore right now. Your local pantry is still on this device and sync will retry when you’re back online.'
+            : 'Household sync couldn’t restore right now. Your local pantry is still on this device.';
+      // Transient/offline restore keeps the intended signed-in identity and
+      // local view paused; only auth/session failures settle signed-out.
+      session = kind === 'transient' || kind === 'offline' ? (did ? { did, hasPantryScope: true } : null) : null;
+      signedOutFlag = false;
+      fallbackLocal(kind, message, { signedOut: false, errorSource: source });
+      return get(statusStore);
     }
     if (status === 'local-only') {
       return await setSession(null);
@@ -708,6 +748,7 @@ export function createActiveRepository(
     signedOutFlag = false;
     errorKind = null;
     error = null;
+    errorSource = null;
     if (disconnectOptions.clearSpace !== false) {
       desiredSpaceUri = null;
       clearSavedHouseholdSpace(profile, storage);

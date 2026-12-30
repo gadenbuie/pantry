@@ -109,7 +109,14 @@
     const unsubscribeStatus = activeRepository.status.subscribe((status) => {
       syncStatus = status;
     });
+    const handleOnline = () => {
+      if (authState.phase === 'failed' && authState.source === 'restore') {
+        void handle.retryRestore();
+      }
+    };
+    window.addEventListener('online', handleOnline);
     return () => {
+      window.removeEventListener('online', handleOnline);
       unsubscribeAuth();
       unsubscribeStatus();
       unsubscribeSnapshot();

@@ -1157,6 +1157,9 @@ test('App wires shared sync triggers, manual refresh, status, and keeps scanner 
   assert.match(app, /appSyncTriggers\?\.dispose\(\);/);
   assert.match(app, /formatLastSync\(syncSnapshot\.lastSyncAt\)/);
   assert.match(app, /Household sync issue/);
+  assert.match(app, /window\.addEventListener\('online', handleOnline\)/);
+  assert.match(app, /window\.removeEventListener\('online', handleOnline\)/);
+  assert.match(app, /handle\.retryRestore\(\)/);
   assert.match(app, /<ScannerView initialMode=\{scanMode\} onExit=\{\(\) => \(scanMode = null\)\} \/>/);
   assert.match(app, /\{#if scanMode\}/);
 

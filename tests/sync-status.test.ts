@@ -71,6 +71,41 @@ test('signed-out falls back to local-only without a refresh action', () => {
   assert.match(view.detail, /stay on this device/);
 });
 
+test('paused launch restore and config failures surface as setup/sync issues instead of signed-out', () => {
+  const config = describeHouseholdSyncStatus(
+    { mode: 'local-only', errorKind: 'config', errorSource: 'restore' },
+    NOW
+  );
+  assert.equal(config.badge, 'Setup issue');
+  assert.equal(config.tone, 'error');
+  assert.match(config.headline, /not ready/i);
+  assert.equal(config.needsSignIn, false);
+
+  const transient = describeHouseholdSyncStatus(
+    { mode: 'local-only', errorKind: 'transient', errorSource: 'restore', accountDid: 'did:plc:alice' },
+    NOW
+  );
+  assert.equal(transient.badge, 'Sync issue');
+  assert.equal(transient.tone, 'error');
+  assert.match(transient.headline, /restore household sync/i);
+  assert.equal(transient.needsSignIn, false);
+  assert.equal(transient.showRefresh, false);
+
+  const signedOutConfig = describeHouseholdSyncStatus(
+    { mode: 'signed-out', errorKind: 'config' },
+    NOW
+  );
+  assert.equal(signedOutConfig.badge, 'Setup issue');
+  assert.equal(signedOutConfig.needsSignIn, false);
+
+  const signedOutOffline = describeHouseholdSyncStatus(
+    { mode: 'signed-out', errorKind: 'transient', online: false },
+    NOW
+  );
+  assert.equal(signedOutOffline.badge, 'Offline');
+  assert.equal(signedOutOffline.needsSignIn, false);
+});
+
 test('connected shared status exposes account, Space, last sync, pending count, and refresh', () => {
   const view = describeHouseholdSyncStatus(
     {

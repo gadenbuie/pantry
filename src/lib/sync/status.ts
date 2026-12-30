@@ -32,6 +32,8 @@ export interface HouseholdSyncSnapshot {
   pendingOutboxCount?: number;
   errorKind?: HouseholdSyncErrorKind | null;
   error?: string | null;
+  /** Launch-auth source behind the current error (`callback` or `restore`), if any. */
+  errorSource?: string | null;
 }
 
 /**
@@ -82,7 +84,8 @@ export const LOCAL_ONLY_HOUSEHOLD_SYNC: Readonly<HouseholdSyncSnapshot> = Object
   lastSyncAt: null,
   pendingOutboxCount: 0,
   errorKind: null,
-  error: null
+  error: null,
+  errorSource: null
 });
 
 export function isHouseholdSyncSnapshot(value: unknown): value is HouseholdSyncSnapshot {
@@ -238,6 +241,27 @@ export function describeHouseholdSyncStatus(
   };
 
   if (mode === 'local-only') {
+    if (errorKind === 'config') {
+      return {
+        ...base,
+        ...errorView('config'),
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
+    if (errorKind === 'transient' || errorKind === 'offline') {
+      return {
+        ...base,
+        badge: 'Sync issue',
+        tone: 'error',
+        headline: 'Couldn’t restore household sync',
+        detail: 'Your local pantry still works. Sync will retry when you’re back online.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
     if (hasError) {
       return {
         ...base,
@@ -263,6 +287,27 @@ export function describeHouseholdSyncStatus(
   }
 
   if (mode === 'signed-out') {
+    if (errorKind === 'config') {
+      return {
+        ...base,
+        ...errorView('config'),
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
+    if (errorKind === 'transient' || errorKind === 'offline') {
+      return {
+        ...base,
+        badge: 'Offline',
+        tone: 'warn',
+        headline: 'Waiting for connection',
+        detail: 'Changes stay queued on this device and sync when you reconnect.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
     return {
       ...base,
       badge: 'Local-only',

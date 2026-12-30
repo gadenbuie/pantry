@@ -1,9 +1,9 @@
 import { STORAGE_KEYS } from '../profile.ts';
 import { PANTRY_PUBLIC_ORIGIN } from './config.ts';
 import {
+  AuthError,
   createBrowserOAuthSessionService,
   normalizeAuthError,
-  type AuthError,
   type AuthErrorKind,
   type AuthSessionProfile,
   type AuthSessionService
@@ -90,6 +90,19 @@ export interface LaunchAuthHandle {
   subscribe(listener: (state: LaunchAuthState) => void): () => void;
   /** Lazily creates/returns the shared OAuth service for later sign-in UI. */
   getService(): AuthSessionService;
+  /**
+   * Record a session from an interactive initialize/sign-in flow, persist its
+   * DID marker, and emit the updated launch state. Returns false (and emits a
+   * config failure) when the session lacks the Pantry Space scope.
+   */
+  adoptSignedInSession(session: AuthSessionProfile, source?: LaunchAuthSource): boolean;
+  /** Clear the launch state and saved DID marker after sign-out. */
+  clearSignedInSession(): void;
+  /**
+   * Retry a failed restore from its saved DID (for example when the browser
+   * comes back online). Returns null when no retryable restore is pending.
+   */
+  retryRestore(): Promise<LaunchAuthResult | null>;
 }
 
 function readCallbackParams(raw: string): URLSearchParams | null {
@@ -307,6 +320,43 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
   const savedDid = onPublicOrigin ? readSavedAuthDid(storage) : null;
 
   let ready: Promise<LaunchAuthResult>;
+  let retryPromise: Promise<LaunchAuthResult> | null = null;
+  let sessionEpoch = 0;
+
+  function signedInResult(
+    session: AuthSessionProfile,
+    source: LaunchAuthSource
+  ): LaunchAuthResult {
+    saveAuthDid(session.did, storage);
+    setState({
+      phase: 'signed-in',
+      source,
+      session,
+      error: null,
+      did: session.did
+    });
+    return { status: 'signed-in', source, session, error: null };
+  }
+
+  function failedResult(
+    source: LaunchAuthSource,
+    normalized: AuthError,
+    did: string | null
+  ): LaunchAuthResult {
+    setState({ phase: 'failed', source, session: null, error: normalized, did });
+    logAuthFailure(
+      logger,
+      source === 'callback' ? 'callback-failed' : 'restore-failed',
+      normalized
+    );
+    return { status: 'failed', source, session: null, error: normalized };
+  }
+
+  function restoreWithDid(did: string): Promise<AuthSessionProfile> {
+    return serviceInstance().restore(did, {
+      refresh: options.refreshOnRestore ?? 'auto'
+    });
+  }
 
   if (callback && location) {
     const cleanedUrl = stripOAuthCallbackUrl(location, callback.source);
@@ -319,48 +369,95 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
     ready = (async (): Promise<LaunchAuthResult> => {
       try {
         const result = await serviceInstance().handleCallback(callback.params);
-        saveAuthDid(result.session.did, storage);
-        setState({
-          phase: 'signed-in',
-          source: 'callback',
-          session: result.session,
-          error: null,
-          did: result.session.did
-        });
-        return { status: 'signed-in', source: 'callback', session: result.session, error: null };
+        return signedInResult(result.session, 'callback');
       } catch (error) {
-        const normalized = normalizeAuthError(error);
-        setState({ phase: 'failed', source: 'callback', session: null, error: normalized, did: null });
-        logAuthFailure(logger, 'callback-failed', normalized);
-        return { status: 'failed', source: 'callback', session: null, error: normalized };
+        return failedResult('callback', normalizeAuthError(error), null);
       }
     })();
   } else if (savedDid) {
     setState({ phase: 'initializing', source: 'restore', session: null, error: null, did: savedDid });
     ready = (async (): Promise<LaunchAuthResult> => {
       try {
-        const session = await serviceInstance().restore(savedDid, {
-          refresh: options.refreshOnRestore ?? 'auto'
-        });
-        saveAuthDid(session.did, storage);
-        setState({
-          phase: 'signed-in',
-          source: 'restore',
-          session,
-          error: null,
-          did: session.did
-        });
-        return { status: 'signed-in', source: 'restore', session, error: null };
+        const session = await restoreWithDid(savedDid);
+        return signedInResult(session, 'restore');
       } catch (error) {
         const normalized = normalizeAuthError(error);
         if (normalized.kind === 'session') clearSavedAuthDid(storage);
-        setState({ phase: 'failed', source: 'restore', session: null, error: normalized, did: null });
-        logAuthFailure(logger, 'restore-failed', normalized);
-        return { status: 'failed', source: 'restore', session: null, error: normalized };
+        // A transient or config restore failure keeps the saved DID marker and
+        // identity so the coordinator can pause in local view and retry on
+        // reconnect instead of collapsing to a permanent signed-out state.
+        const keepDid =
+          normalized.kind === 'transient' || normalized.kind === 'config' ? savedDid : null;
+        return failedResult('restore', normalized, keepDid);
       }
     })();
   } else {
     ready = Promise.resolve({ status: 'local-only', source: null, session: null, error: null });
+  }
+
+  function adoptSignedInSession(
+    session: AuthSessionProfile,
+    source: LaunchAuthSource = 'restore'
+  ): boolean {
+    if (!session || session.hasPantryScope === false) {
+      const error = new AuthError({
+        kind: 'config',
+        code: 'missing_pantry_scope',
+        retryable: false,
+        message: 'Sign-in did not grant the Pantry household Space permission.'
+      });
+      clearSavedAuthDid(storage);
+      sessionEpoch += 1;
+      setState({ phase: 'failed', source, session: null, error, did: null });
+      logAuthFailure(
+        logger,
+        source === 'callback' ? 'callback-failed' : 'restore-failed',
+        error
+      );
+      return false;
+    }
+    sessionEpoch += 1;
+    signedInResult(session, source);
+    return true;
+  }
+
+  function clearSignedInSession(): void {
+    sessionEpoch += 1;
+    clearSavedAuthDid(storage);
+    retryPromise = null;
+    setState(localOnlyState());
+  }
+
+  async function retryRestore(): Promise<LaunchAuthResult | null> {
+    if (state.phase !== 'failed' || state.source !== 'restore') return null;
+    const error = state.error;
+    if (!error || !(error.kind === 'transient' || error.retryable === true)) return null;
+    const did = state.did ?? readSavedAuthDid(storage) ?? savedDid;
+    if (!did) return null;
+    if (retryPromise) return retryPromise;
+    const epoch = ++sessionEpoch;
+    setState({ phase: 'initializing', source: 'restore', session: null, error: null, did });
+    retryPromise = (async (): Promise<LaunchAuthResult> => {
+      try {
+        const session = await restoreWithDid(did);
+        if (epoch !== sessionEpoch) {
+          return { status: 'local-only', source: null, session: null, error: null };
+        }
+        return signedInResult(session, 'restore');
+      } catch (caught) {
+        const normalized = normalizeAuthError(caught);
+        if (normalized.kind === 'session') clearSavedAuthDid(storage);
+        if (epoch !== sessionEpoch) {
+          return { status: 'local-only', source: null, session: null, error: null };
+        }
+        const keepDid =
+          normalized.kind === 'transient' || normalized.kind === 'config' ? did : null;
+        return failedResult('restore', normalized, keepDid);
+      } finally {
+        retryPromise = null;
+      }
+    })();
+    return retryPromise;
   }
 
   return {
@@ -377,7 +474,10 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
         listeners.delete(listener);
       };
     },
-    getService: () => serviceInstance()
+    getService: () => serviceInstance(),
+    adoptSignedInSession,
+    clearSignedInSession,
+    retryRestore
   };
 }
 
