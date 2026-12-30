@@ -19,8 +19,15 @@ import {
 } from '../src/lib/sync/appTriggers.ts';
 import {
   createActiveRepository,
-  readSavedHouseholdSpace
+  readSavedHouseholdSpace,
+  saveHouseholdSpaceUri
 } from '../src/lib/repository/activeRepository.ts';
+import { createAppWiring, type AppWiringRepository } from '../src/lib/appWiring.ts';
+import {
+  createLaunchAuthInit,
+  readSavedAuthDid
+} from '../src/lib/atproto/init.ts';
+import type { LaunchAuthHandle, LaunchAuthState } from '../src/lib/atproto/init.ts';
 import { createLocalPantryRepository } from '../src/lib/repository/localPantryRepository.ts';
 import { createLocalShoppingRepository } from '../src/lib/repository/localShoppingRepository.ts';
 import { InMemoryKeyValueStore } from '../src/lib/sync/keyValueStore.ts';
@@ -29,6 +36,7 @@ import { Outbox } from '../src/lib/sync/outbox.ts';
 import type { TriggerReason } from '../src/lib/sync/triggers.ts';
 import {
   countFailedOutboxEntries,
+  LOCAL_ONLY_HOUSEHOLD_SYNC,
   type HouseholdSyncSnapshot
 } from '../src/lib/sync/status.ts';
 import type {
@@ -1287,7 +1295,321 @@ test('permanent/exhausted outbox failures surface in snapshot, block lastSyncAt,
   }
 });
 
-test('App wires shared sync triggers, manual refresh, status, and keeps scanner untouched', () => {
+function pantryProfile(did: string, patch: Partial<AuthSessionProfile> = {}): AuthSessionProfile {
+  return {
+    ...profileFor(did),
+    scope: 'atproto space:xyz.grrrck.pantry.space?authority=*&manage=create',
+    hasPantryScope: true,
+    ...patch
+  };
+}
+
+class FakeWiringAuth implements AuthSessionService {
+  activeDid: string | null = null;
+  calls: string[] = [];
+  initResult: AuthInitResult = { status: 'signed-out' };
+  signInError: Error = new Error('redirect blocked');
+
+  async initialize(): Promise<AuthInitResult> {
+    this.calls.push('initialize');
+    return this.initResult;
+  }
+  async handleCallback(): Promise<AuthCallbackResult> {
+    throw new Error('unused');
+  }
+  async restore(did: string): Promise<AuthSessionProfile> {
+    this.calls.push(`restore:${did}`);
+    return pantryProfile(did);
+  }
+  async signIn(identifier: string): Promise<never> {
+    this.calls.push(`signIn:${identifier}`);
+    throw this.signInError;
+  }
+  async getSessionProfile(): Promise<AuthSessionProfile | null> {
+    return this.activeDid ? pantryProfile(this.activeDid) : null;
+  }
+  async refreshSession(): Promise<AuthSessionProfile | null> {
+    return this.getSessionProfile();
+  }
+  async fetch(): Promise<Response> {
+    throw new Error('unused');
+  }
+  async signOut(): Promise<void> {
+    this.calls.push('signOut');
+    this.activeDid = null;
+  }
+}
+
+function makeAppWiringHarness() {
+  const env = installFakeLocalStorage();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store: new InMemoryKeyValueStore(),
+    storage: env.localStorage,
+    now: () => NOW,
+    random: fixedRandom(1),
+    setSharedBatchDetector: null
+  });
+  const auth = new FakeWiringAuth();
+  const handle = createLaunchAuthInit({
+    location: null,
+    history: null,
+    storage: env.localStorage,
+    service: auth
+  });
+  let snapshotOverride: Partial<HouseholdSyncSnapshot> = {};
+  const wiring = createAppWiring({
+    repository: active,
+    getLaunchAuthHandle: () => handle,
+    getAuthService: () => auth,
+    ensureAuthService: () => auth,
+    getSyncSnapshot: () => ({ ...LOCAL_ONLY_HOUSEHOLD_SYNC, ...active.getStatus(), ...snapshotOverride }),
+    getAuthState: () => handle.getState()
+  });
+  return {
+    env,
+    active,
+    auth,
+    handle,
+    wiring,
+    setSnapshotOverride(patch: Partial<HouseholdSyncSnapshot>) {
+      snapshotOverride = patch;
+    },
+    dispose() {
+      active.dispose();
+      env.restore();
+    }
+  };
+}
+
+test('App wiring serializes launch auth state application and continues after failures', async () => {
+  const calls: string[] = [];
+  let releaseFirst: (() => void) | null = null;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const repo = {
+    getStatus: () => ({ ...LOCAL_ONLY_HOUSEHOLD_SYNC, mode: 'local-only', profile: 'prod' }),
+    applyLaunchAuthState: async (state: { did?: string | null }) => {
+      calls.push(`start:${state.did ?? 'none'}`);
+      if (state.did === 'first') await firstGate;
+      if (state.did === 'bad') throw new Error('apply failed');
+      calls.push(`end:${state.did ?? 'none'}`);
+      return {};
+    },
+    setSignedOutFailure: async () => ({}),
+    connectHousehold: async () => false,
+    signOut: async () => {},
+    refresh: async () => {}
+  } as unknown as AppWiringRepository;
+  const wiring = createAppWiring({
+    repository: repo,
+    getLaunchAuthHandle: () => null,
+    getAuthService: () => null,
+    ensureAuthService: () => {
+      throw new Error('unused');
+    }
+  });
+  const stateFor = (did: string, phase: LaunchAuthState['phase']): LaunchAuthState => ({
+    phase,
+    source: phase === 'signed-in' ? 'restore' : null,
+    session: phase === 'signed-in' ? pantryProfile(did) : null,
+    error: null,
+    did: phase === 'signed-in' ? did : null
+  });
+
+  const first = wiring.applyAuthState(stateFor('first', 'signed-in'));
+  const second = wiring.applyAuthState(stateFor('second', 'signed-in'));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, ['start:first'], 'later auth states wait for earlier applies');
+  releaseFirst!();
+  await first;
+  await second;
+  assert.deepEqual(calls, ['start:first', 'end:first', 'start:second', 'end:second']);
+
+  await wiring.applyAuthState(stateFor('bad', 'signed-in'));
+  await wiring.applyAuthState(stateFor('third', 'signed-in'));
+  assert.equal(calls.at(-1), 'end:third', 'a failed apply does not break later state sync');
+});
+
+test('App wiring adopts signed-in initialize sessions, persists DID, and rejects missing Pantry scope', async () => {
+  const harness = makeAppWiringHarness();
+  try {
+    const { active, auth, handle, wiring, env } = harness;
+    await active.createItem({ name: 'Coffee' }, 1, 'manual');
+    auth.initResult = {
+      status: 'signed-in',
+      source: 'restore',
+      session: pantryProfile(ALICE)
+    };
+    await wiring.connectSync();
+    assert.deepEqual(auth.calls, ['initialize']);
+    assert.equal(handle.getState().phase, 'signed-in');
+    assert.equal(handle.getState().session?.did, ALICE);
+    assert.equal(readSavedAuthDid(env.localStorage), ALICE);
+    assert.equal(active.getStatus().accountDid, ALICE);
+    assert.equal(active.getStatus().mode, 'local-only');
+    assert.equal(active.getData().items[0].name, 'Coffee');
+
+    // A session missing the Pantry Space scope fails as config and clears the DID marker.
+    const noScope = makeAppWiringHarness();
+    try {
+      noScope.auth.initResult = {
+        status: 'signed-in',
+        source: 'callback',
+        state: null,
+        session: pantryProfile(BOB, { hasPantryScope: false, scope: 'atproto' })
+      };
+      await assert.rejects(() => noScope.wiring.connectSync(), /Pantry household Space permission/);
+      assert.equal(readSavedAuthDid(noScope.env.localStorage), null);
+      assert.equal(noScope.handle.getState().phase, 'failed');
+      assert.equal(noScope.handle.getState().error?.code, 'missing_pantry_scope');
+      assert.equal(noScope.active.getStatus().errorKind, 'config');
+      assert.equal(noScope.active.getStatus().mode, 'local-only');
+    } finally {
+      noScope.dispose();
+    }
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('standalone authority sign-in starts OAuth and failed redirects clear stale launch auth state', async () => {
+  const harness = makeAppWiringHarness();
+  try {
+    const { active, auth, handle, wiring, env } = harness;
+    await active.createItem({ name: 'Coffee' }, 1, 'manual');
+    // Stale signed-in launch state left from an earlier session/adoption.
+    handle.adoptSignedInSession(pantryProfile(BOB), 'restore');
+    assert.equal(handle.getState().phase, 'signed-in');
+    assert.equal(readSavedAuthDid(env.localStorage), BOB);
+
+    await assert.rejects(() => wiring.signIn('   '), /Enter your AT Protocol handle or DID/);
+    await assert.rejects(() => wiring.signIn('alice bsky'), /without spaces/);
+    assert.deepEqual(auth.calls, []);
+
+    auth.signInError = new Error('aborted redirect');
+    await assert.rejects(() => wiring.signIn('alice.bsky.social'), /aborted redirect/);
+    assert.deepEqual(auth.calls, ['signIn:alice.bsky.social']);
+    assert.equal(handle.getState().phase, 'local-only');
+    assert.equal(handle.getState().session, null);
+    assert.equal(handle.getState().did, null);
+    assert.equal(readSavedAuthDid(env.localStorage), null);
+    assert.equal(active.getStatus().accountDid, null);
+    assert.equal(active.getStatus().mode, 'local-only');
+    assert.equal(active.getData().items[0].name, 'Coffee');
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('signed-out and shared auth Connect actions start full OAuth sign-in with the known DID', async () => {
+  // Signed-out fallback with a stale signed-in launch state uses the known DID.
+  const signedOutHarness = makeAppWiringHarness();
+  try {
+    const { active, auth, handle, wiring, env } = signedOutHarness;
+    await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A });
+    await active.setSignedOutFailure({ kind: 'auth', message: 'expired' });
+    handle.adoptSignedInSession(pantryProfile(ALICE), 'restore');
+    auth.signInError = new Error('redirect blocked');
+    await assert.rejects(() => wiring.connectSync(), /redirect blocked/);
+    assert.deepEqual(auth.calls, [`signIn:${ALICE}`]);
+    assert.equal(handle.getState().phase, 'local-only');
+    assert.equal(readSavedAuthDid(env.localStorage), null);
+    assert.equal(active.getStatus().mode, 'signed-out');
+    assert.equal(active.getStatus().errorKind, 'auth');
+    assert.equal(readSavedHouseholdSpace('prod', env.localStorage), SPACE_A);
+  } finally {
+    signedOutHarness.dispose();
+  }
+
+  // A shared-mode auth error in Settings uses the active account DID.
+  const sharedHarness = makeAppWiringHarness();
+  try {
+    const { active, auth, handle, wiring, env, setSnapshotOverride } = sharedHarness;
+    await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A });
+    setSnapshotOverride({ errorKind: 'auth', error: 'Session expired' });
+    handle.adoptSignedInSession(pantryProfile(ALICE), 'restore');
+    await assert.rejects(() => wiring.connectSync(), /redirect blocked/);
+    assert.deepEqual(auth.calls, [`signIn:${ALICE}`]);
+    assert.equal(handle.getState().phase, 'local-only');
+    assert.equal(readSavedAuthDid(env.localStorage), null);
+    assert.equal(active.getStatus().mode, 'signed-out');
+    assert.equal(active.getStatus().errorKind, 'auth');
+    assert.equal(readSavedHouseholdSpace('prod', env.localStorage), SPACE_A);
+  } finally {
+    sharedHarness.dispose();
+  }
+});
+
+test('App wiring connects created and approved household Spaces and signs out to local-only', async () => {
+  const harness = makeAppWiringHarness();
+  try {
+    const { active, auth, handle, wiring, env } = harness;
+    await active.createItem({ name: 'Local Coffee' }, 2, 'manual');
+    handle.adoptSignedInSession(pantryProfile(ALICE), 'restore');
+    await wiring.applyAuthState(handle.getState());
+    await wiring.onSpaceCreated({
+      uri: SPACE_A,
+      authority: ALICE,
+      spaceType: 'xyz.grrrck.pantry.space',
+      skey: '3jzfcijpj2z2a',
+      policy: { publicRead: false, publicWrite: false }
+    });
+    assert.equal(active.getStatus().mode, 'shared');
+    assert.equal(active.getStatus().spaceUri, SPACE_A);
+    assert.equal(active.getStatus().accountDid, ALICE);
+    assert.equal(readSavedHouseholdSpace('prod', env.localStorage), SPACE_A);
+    assert.deepEqual(active.getData().items, []);
+
+    await wiring.onJoinApproved({
+      invite: {
+        version: 1,
+        kind: 'pantry-household-invite',
+        spaceUri: SPACE_B,
+        authority: ALICE,
+        spaceType: 'xyz.grrrck.pantry.space',
+        skey: '3jzfcijpj2z2b'
+      },
+      did: BOB,
+      agent: {
+        did: BOB,
+        fetchHandler: async () => {
+          throw new Error('unused');
+        }
+      }
+    });
+    assert.equal(active.getStatus().spaceUri, SPACE_B);
+    assert.equal(active.getStatus().accountDid, BOB);
+    assert.equal(readSavedHouseholdSpace('prod', env.localStorage), SPACE_B);
+
+    await assert.rejects(
+      () => wiring.onJoinApproved({
+        invite: { spaceUri: 'not-a-space' } as never,
+        did: BOB,
+        agent: { did: BOB, fetchHandler: async () => { throw new Error('unused'); } }
+      }),
+      /Space|household/i
+    );
+
+    auth.activeDid = BOB;
+    await wiring.signOut();
+    assert.ok(auth.calls.includes('signOut'));
+    assert.equal(handle.getState().phase, 'local-only');
+    assert.equal(readSavedAuthDid(env.localStorage), null);
+    assert.equal(readSavedHouseholdSpace('prod', env.localStorage), null);
+    assert.equal(active.getStatus().mode, 'local-only');
+    assert.equal(active.getData().items[0].name, 'Local Coffee');
+    assert.equal(active.getData().items[0].quantity, 2);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('App wires shared triggers, wiring controller, Settings hooks, and keeps scanner untouched', () => {
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const module = readFileSync(
     new URL('../src/lib/sync/appTriggers.ts', import.meta.url),
@@ -1298,44 +1620,29 @@ test('App wires shared sync triggers, manual refresh, status, and keeps scanner 
     'utf8'
   );
 
-  assert.match(app, /import \{\s*createAppHouseholdSyncService,\s*createAppSyncTriggers,\s*createSharedSyncRuntime,\s*recoverSharedSyncAuth/);
+  assert.match(app, /import \{ createAppWiring \} from '\.\/lib\/appWiring\.ts'/);
+  assert.match(app, /appWiring = createAppWiring\(\{/);
+  assert.match(app, /repository: activeRepository/);
   assert.match(app, /appSyncTriggers = createAppSyncTriggers\(\{/);
-  assert.match(app, /repository: activeRepository,/);
-  assert.match(
-    app,
-    /if \(syncStatus\.mode === 'shared'\) \{[\s\S]*?if \(syncSnapshot\.errorKind === 'auth' \|\| syncStatus\.errorKind === 'auth'\)[\s\S]*?recoverSharedSyncAuth\(\{[\s\S]*?repository: activeRepository,[\s\S]*?accountDid:/,
-    'shared-mode auth errors re-authenticate instead of only refreshing the cached view'
-  );
-  assert.match(
-    app,
-    /createRuntime: \(\{ scope, repository \}\) => \{[\s\S]*?const store = activeRepository\.getSharedStore\(\);[\s\S]*?if \(!store\) return null;[\s\S]*?createSharedSyncRuntime\(\{[\s\S]*?scope,[\s\S]*?repository,[\s\S]*?store,[\s\S]*?auth: handle\.getService\(\)/,
-    'runtime factory is lazy and receives the shared store and launch auth service only in shared mode'
-  );
-  assert.match(app, /syncService = createAppHouseholdSyncService\(\{[\s\S]*?triggers: appSyncTriggers/);
+  assert.match(app, /createSharedSyncRuntime\(\{[\s\S]*?auth: handle\.getService\(\)/);
+  assert.match(app, /createAppHouseholdSyncService\(\{[\s\S]*?triggers: appSyncTriggers/);
   assert.match(app, /async function handleRefreshSync\(\): Promise<HouseholdSyncSnapshot> \{[\s\S]*?await appSyncTriggers\?\.refreshNow\(\);[\s\S]*?return appSyncTriggers\?\.getSnapshot\(\)/);
   assert.match(app, /onRefreshSync=\{handleRefreshSync\}/);
+  assert.match(app, /onSignIn=\{handleSignInSync\}/);
   assert.match(app, /appSyncTriggers\?\.dispose\(\);/);
   assert.match(app, /formatLastSync\(syncSnapshot\.lastSyncAt\)/);
   assert.match(app, /Household sync issue/);
-  assert.match(app, /window\.addEventListener\('online', handleOnline\)/);
-  assert.match(app, /window\.removeEventListener\('online', handleOnline\)/);
-  assert.match(app, /handle\.retryRestore\(\)/);
-  assert.match(app, /import \{[\s\S]*?saveAuthDid[\s\S]*?\} from '\.\/lib\/atproto\/init'/);
-  assert.match(
-    app,
-    /handleConnectSync[\s\S]*?if \(!result\.session\.hasPantryScope\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?saveAuthDid\(result\.session\.did\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?await authStateApply/,
-    'initialize-path sign-in persists the DID and updates launch auth state'
-  );
-  assert.match(
-    app,
-    /async function handleSignOut\(\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?launchAuthHandle\.clearSignedInSession\(\);[\s\S]*?await authStateApply/,
-    'sign-out clears launch auth state and waits for coordinator update'
-  );
-  assert.doesNotMatch(app, /void activeRepository\.applyLaunchAuthState/);
-  assert.match(app, /applyAuthState[\s\S]*?activeRepository\.applyLaunchAuthState\(state\)/);
+  assert.match(app, /appWiring\.retryFailedRestore\(\)/);
+  assert.match(app, /appWiring\.applyAuthState\(state\)/);
   assert.match(app, /<ScannerView initialMode=\{scanMode\} onExit=\{\(\) => \(scanMode = null\)\} \/>/);
   assert.match(app, /\{#if scanMode\}/);
+  assert.match(app, /bind:joinOpen/);
 
+  assert.match(section, /export let onSignIn: \(\(identifier: string\) => void \| Promise<void>\) \| null = null/);
+  assert.match(section, /handleSignInSubmit/);
+  assert.match(section, /await onSignIn\(value\)/);
+  assert.match(section, /id="household-signin-identifier"/);
+  assert.match(section, /type="submit"/);
   assert.match(section, /Last sync/);
   assert.match(section, /sync-error-detail/);
   assert.match(section, /on:click=\{handleRefresh\}/);

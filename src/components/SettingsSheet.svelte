@@ -31,6 +31,8 @@
   export let syncService: HouseholdSyncService | null = null;
   export let syncSnapshot: HouseholdSyncSnapshot | null = null;
   export let onConnectSync: (() => void | Promise<void>) | null = null;
+  export let onSignIn: ((identifier: string) => void | Promise<void>) | null = null;
+  export let signInAccountDid: string | null = null;
   export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
   // Optional authority Space flow wiring; absent props render the inert placeholder.
   export let spaceService: SpaceService | null = null;
@@ -166,6 +168,8 @@
     service={syncService}
     snapshot={syncSnapshot}
     onConnect={onConnectSync}
+    {onSignIn}
+    {signInAccountDid}
     onRefresh={onRefreshSync}
     {spaceService}
     {spaceAgent}

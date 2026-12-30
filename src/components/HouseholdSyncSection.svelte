@@ -36,6 +36,10 @@
   export let snapshot: HouseholdSyncSnapshot | null = null;
   /** Opt-in connect/sign-in entry hook; defaults to `service.connect`. */
   export let onConnect: (() => void | Promise<void>) | null = null;
+  /** Start the full-page AT Protocol OAuth sign-in for a handle or DID. */
+  export let onSignIn: ((identifier: string) => void | Promise<void>) | null = null;
+  /** Known account DID to prefill when re-authenticating. */
+  export let signInAccountDid: string | null = null;
   /** Manual refresh hook; defaults to `service.refresh`. */
   export let onRefresh: (() => unknown | Promise<unknown>) | null = null;
   /** Injectable clock for deterministic last-sync text; defaults to now. */
@@ -92,6 +96,9 @@
   let refreshing = false;
   let connecting = false;
   let connectError: string | null = null;
+  let signInIdentifier = '';
+  let signInError: string | null = null;
+  let lastSignInPrefill: string | null = null;
   let mounted = false;
   let destroyed = false;
   let activeService: HouseholdSyncService | null = null;
@@ -124,8 +131,17 @@
     { ...current, busy: current.busy === true || refreshing },
     now ?? Date.now()
   );
-  $: canConnect = typeof onConnect === 'function' || typeof service?.connect === 'function';
+  $: hasSignIn = typeof onSignIn === 'function';
+  $: canConnect = hasSignIn || typeof onConnect === 'function' || typeof service?.connect === 'function';
   $: hasRefresh = typeof onRefresh === 'function' || typeof service?.refresh === 'function';
+  $: knownSignInDid = signInAccountDid ?? view.accountDid ?? null;
+  $: if (knownSignInDid && knownSignInDid !== lastSignInPrefill) {
+    const previous = lastSignInPrefill;
+    lastSignInPrefill = knownSignInDid;
+    if (!signInIdentifier.trim() || signInIdentifier === previous) {
+      signInIdentifier = knownSignInDid;
+    }
+  }
 
   function errorMessage(error: unknown): string {
     return error instanceof Error && error.message ? error.message : 'Something went wrong.';
@@ -221,6 +237,34 @@
       if (onConnect) await onConnect();
       else if (service?.connect) await service.connect();
       else return;
+      if (!destroyed) await reload();
+    } catch (error) {
+      if (!destroyed) connectError = errorMessage(error);
+    } finally {
+      connecting = false;
+    }
+  }
+
+  async function handleSignInSubmit() {
+    if (connecting) return;
+    signInError = null;
+    connectError = null;
+    const value = signInIdentifier.trim();
+    if (!value) {
+      signInError = 'Enter your AT Protocol handle or DID, like alice.bsky.social.';
+      return;
+    }
+    if (value.length > 512 || /\s/.test(value)) {
+      signInError = 'Enter an AT Protocol handle or DID without spaces.';
+      return;
+    }
+    if (!hasSignIn || !onSignIn) {
+      await handleConnect();
+      return;
+    }
+    connecting = true;
+    try {
+      await onSignIn(value);
       if (!destroyed) await reload();
     } catch (error) {
       if (!destroyed) connectError = errorMessage(error);
@@ -358,21 +402,69 @@
 
   {#if view.mode !== 'shared' || view.needsSignIn}
     <div class="connect-block">
-      <button
-        type="button"
-        class="primary-btn full connect-btn"
-        on:click={handleConnect}
-        disabled={!canConnect || connecting}
-        aria-label={connecting
-          ? 'Connecting to household sync'
-          : view.needsSignIn
-            ? 'Sign in again for household sync'
-            : 'Connect account for household sync'}
-        aria-describedby={canConnect ? undefined : 'household-sync-unavailable'}
-      >
-        <Icon name="share" size={18} />
-        {connecting ? 'Connecting…' : view.needsSignIn ? 'Sign in again' : 'Connect account'}
-      </button>
+      {#if hasSignIn}
+        <form class="connect-form" on:submit|preventDefault={handleSignInSubmit}>
+          <label class="field-label" for="household-signin-identifier">Handle or DID</label>
+          <input
+            id="household-signin-identifier"
+            class="text-input mono"
+            type="text"
+            inputmode="text"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="alice.bsky.social"
+            bind:value={signInIdentifier}
+            disabled={connecting}
+            aria-invalid={signInError ? 'true' : undefined}
+            aria-describedby={signInError
+              ? 'household-signin-help household-signin-error'
+              : 'household-signin-help'}
+          />
+          <p id="household-signin-help" class="connect-note">
+            Sign in with your own AT Protocol account (for example a Bluesky handle or DID). Sign-in
+            opens your provider and returns to this Pantry address; only Pantry’s account and
+            household Space permissions are requested. Local-only mode stays available if it fails.
+          </p>
+          {#if signInError}
+            <p id="household-signin-error" class="connect-error" role="alert">{signInError}</p>
+          {/if}
+          <button
+            type="submit"
+            class="primary-btn full connect-btn"
+            disabled={!canConnect || connecting}
+            aria-label={connecting
+              ? 'Connecting to household sync'
+              : view.needsSignIn
+                ? 'Sign in again for household sync'
+                : 'Sign in for household sync'}
+            aria-describedby={canConnect ? undefined : 'household-sync-unavailable'}
+          >
+            <Icon name="share" size={18} />
+            {connecting
+              ? 'Opening account sign-in…'
+              : view.needsSignIn
+                ? 'Sign in again'
+                : 'Sign in'}
+          </button>
+        </form>
+      {:else}
+        <button
+          type="button"
+          class="primary-btn full connect-btn"
+          on:click={handleConnect}
+          disabled={!canConnect || connecting}
+          aria-label={connecting
+            ? 'Connecting to household sync'
+            : view.needsSignIn
+              ? 'Sign in again for household sync'
+              : 'Connect account for household sync'}
+          aria-describedby={canConnect ? undefined : 'household-sync-unavailable'}
+        >
+          <Icon name="share" size={18} />
+          {connecting ? 'Connecting…' : view.needsSignIn ? 'Sign in again' : 'Connect account'}
+        </button>
+      {/if}
       {#if !canConnect}
         <p id="household-sync-unavailable" class="connect-note">
           Account sign-in and household setup aren’t connected on this device yet. Local-only mode is unchanged.
@@ -601,6 +693,41 @@
   .refresh-btn { min-height: 48px; width: 100%; }
   .sync-error-detail { margin: 0; font-size: 0.78rem; line-height: 1.4; color: #9e3526; overflow-wrap: anywhere; }
   .connect-block { margin-top: 10px; }
+  .connect-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #eef5f9;
+    border-radius: 16px;
+    padding: 14px;
+  }
+  .field-label {
+    display: block;
+    font-size: 0.8rem;
+    font-weight: 650;
+    color: var(--ink-soft);
+  }
+  .text-input {
+    width: 100%;
+    min-height: 48px;
+    border: 0;
+    border-radius: 13px;
+    padding: 10px 13px;
+    background: #ffffff;
+    color: var(--ink);
+    font-size: 1rem;
+    appearance: none;
+    -webkit-appearance: none;
+    box-shadow: none;
+    box-sizing: border-box;
+  }
+  .text-input:focus {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .connect-form .connect-note { margin: 0; }
+  .connect-form .connect-error { margin: 0; }
   .connect-btn { min-height: 48px; }
   .connect-note, .connect-error { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .connect-error { color: #9e3526; }
