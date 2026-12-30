@@ -1,6 +1,7 @@
 import { isValidBarcode, normalizeBarcode } from '../pantry.ts';
 import { assertRecordKey, isItemKey, isValidRecordKey } from '../shared/keys.ts';
 import type { ItemKey } from '../shared/keys.ts';
+import { isValidTid } from '../shared/tid.ts';
 import {
   PANTRY_ITEM_NSID,
   PANTRY_MOVEMENT_NSID,
@@ -18,7 +19,7 @@ import type {
   UndoRef
 } from '../shared/records.ts';
 
-export { assertRecordKey, isValidRecordKey };
+export { assertRecordKey, isValidRecordKey, isValidTid };
 
 export const MAX_NAME_LENGTH = 160;
 export const MAX_BRAND_LENGTH = 100;
@@ -29,7 +30,6 @@ export const MAX_LOW_THRESHOLD = 999;
 /** Largest millisecond timestamp accepted (the JavaScript Date range). */
 export const MAX_TIMESTAMP = 8_640_000_000_000_000;
 
-const TID_PATTERN = /^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
 const DID_PATTERN = /^did:[a-z]+:[A-Za-z0-9._:%-]+$/;
 
 /** Lexicon-shaped item metadata record payload (repository coordinates are external). */
@@ -76,11 +76,6 @@ export class WireRecordError extends Error {
     super(message);
     this.name = 'WireRecordError';
   }
-}
-
-/** Validate an atproto TID (13-character sortable base32 record key). */
-export function isValidTid(value: unknown): value is string {
-  return typeof value === 'string' && TID_PATTERN.test(value);
 }
 
 export function assertTid(value: unknown, label = 'TID'): asserts value is string {

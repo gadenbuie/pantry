@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PANTRY_COLLECTIONS, PANTRY_NSIDS } from '../src/lib/shared/records.ts';
+import { PANTRY_NSIDS, PANTRY_RECORD_COLLECTIONS } from '../src/lib/shared/records.ts';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_LEXICON_ROOT = resolve(SCRIPT_DIR, '..', 'lexicons');
@@ -13,9 +13,9 @@ const RECORD_KEY_TYPES = new Set(['any', 'tid', 'nsid']);
 const LITERAL_KEY_PATTERN = /^literal:[A-Za-z0-9._:~-]{1,512}$/;
 const EXPECTED_NSIDS = Object.values(PANTRY_NSIDS);
 const EXPECTED_SPACE_COLLECTIONS = [
-  PANTRY_COLLECTIONS.item,
-  PANTRY_COLLECTIONS.movement,
-  PANTRY_COLLECTIONS.shoppingPick
+  PANTRY_RECORD_COLLECTIONS.item,
+  PANTRY_RECORD_COLLECTIONS.movement,
+  PANTRY_RECORD_COLLECTIONS.shoppingPick
 ];
 
 function isPlainObject(value) {
