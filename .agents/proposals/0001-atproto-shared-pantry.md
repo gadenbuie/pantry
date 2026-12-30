@@ -1,12 +1,14 @@
 ---
 title: AT Protocol-backed shared pantry
 description: Proposal to replace the planned Cloudflare-hosted pantry sync with an optional shared household Space on AT Protocol (atproto), keeping local-only use account-free.
-status: draft
+status: accepted
 created: 2026-12-29
 source: Operator request, synthesizing an AT Protocol Spaces research report (December 2026).
 ---
 
 # Proposal: AT Protocol-backed shared pantry
+
+Accepted on 2026-12-29
 
 - **Related:** [Product vision](../../docs/design/vision.md) (positioning, hosting, storage, roadmap), [principles](../../docs/design/principles.md) 2 and 4, [invariants](../../docs/design/invariants.md) (no mandatory accounts, household isolation), [barcode and lookup research](../../docs/barcode-research.md) (unaffected).
 
@@ -108,7 +110,7 @@ So the setup is not forgotten:
 - **PWA and OAuth URLs:** serve the app from the subdomain root, not a repository subpath, so the manifest/service-worker scope and OAuth redirect URIs stay simple. `client-metadata.json` is a static file at the same origin, for example `https://pantry.grrrck.xyz/client-metadata.json`; that URL is the OAuth `client_id`, with redirect URIs on the exact `https://pantry.grrrck.xyz/` origin. Treat this origin as stable once phones install the PWA because browser storage is origin-scoped.
 - **Lexicon resolution:** the app host and lexicon namespace share the subdomain without conflict: GitHub Pages/DNS serves the static app at `pantry.grrrck.xyz`, while `_lexicon.pantry.grrrck.xyz` is a TXT record pointing at the DID of the account holding the `com.atproto.lexicon.schema` records. Lexicon schemas are never fetched over HTTPS from the GitHub Pages site; resolution goes DNS → DID → PDS repository.
 
-These agreed decisions point to the draft direction above; the canon changes below still take effect only when the operator accepts the proposal.
+These agreed decisions pointed to the draft direction above; the canon changes below took effect at acceptance on 2026-12-29.
 
 ## Set aside
 
