@@ -1,5 +1,17 @@
 import { localPantryRepository, sanitizeData, uid } from './repository/localPantryRepository.ts';
-import type { RepositoryResult, SyncPantryRepository } from './repository/pantryRepository.ts';
+import {
+  activeRepository,
+  type ActivePantryRepository
+} from './repository/activeRepository.ts';
+import type { Awaitable } from './repository/pantryRepository.ts';
+import type {
+  ApplyScanQueueResult,
+  PantryCreateInput,
+  PantryCreateResult,
+  PantryItemPatch,
+  RepositoryResult,
+  SyncPantryRepository
+} from './repository/pantryRepository.ts';
 import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from './types.ts';
 
 export { sanitizeData, uid };
@@ -73,3 +85,75 @@ export function createPantryFacade(repository: SyncPantryRepository) {
 export type PantryFacade = ReturnType<typeof createPantryFacade>;
 
 export const pantry = createPantryFacade(localPantryRepository);
+
+/**
+ * Active-mode facade used by the app UI. It keeps the existing call shapes but
+ * awaits repository writes so local-only and shared Space backing work through
+ * one store contract; local mode still resolves immediately from localStorage.
+ */
+export function createActivePantryFacade(repository: ActivePantryRepository) {
+  async function unwrap<T>(result: Awaitable<RepositoryResult<T>>): Promise<T> {
+    const settled = await result;
+    if (!settled.ok) throw new Error(settled.error.message);
+    return settled.value;
+  }
+
+  return {
+    subscribe: repository.subscribe,
+
+    findByBarcode(barcode: string): PantryItem | undefined {
+      return repository.findByBarcode(barcode);
+    },
+
+    adjustItem(
+      id: string,
+      requestedDelta: number,
+      source: MovementSource = 'manual'
+    ): Promise<Movement | null> {
+      return unwrap(repository.adjustItem(id, requestedDelta, source));
+    },
+
+    createItem(
+      input: PantryCreateInput,
+      initialQuantity = 0,
+      source: MovementSource = 'manual'
+    ): Promise<PantryCreateResult> {
+      return unwrap(repository.createItem(input, initialQuantity, source));
+    },
+
+    applyScanQueue(
+      queueItems: QueuedScan[],
+      batchId: string
+    ): Promise<ApplyScanQueueResult> {
+      return unwrap(repository.applyScanQueue(queueItems, batchId));
+    },
+
+    async updateItem(id: string, patch: PantryItemPatch): Promise<void> {
+      await unwrap(repository.updateItem(id, patch));
+    },
+
+    async deleteItem(id: string): Promise<void> {
+      await unwrap(repository.deleteItem(id));
+    },
+
+    undoMovement(movementId: string): Promise<boolean> {
+      return unwrap(repository.undoMovement(movementId));
+    },
+
+    async replaceData(next: PantryData): Promise<void> {
+      await unwrap(repository.replaceData(next));
+    },
+
+    async importData(raw: unknown): Promise<PantryData> {
+      return await unwrap(repository.importData(raw));
+    },
+
+    async loadDemo(): Promise<void> {
+      await unwrap(repository.loadDemo());
+    }
+  };
+}
+
+export type ActivePantryFacade = ReturnType<typeof createActivePantryFacade>;
+
+export const activePantry = createActivePantryFacade(activeRepository);

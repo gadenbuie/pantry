@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   LOCAL_ONLY_HOUSEHOLD_SYNC,
+  countFailedOutboxEntries,
   countPendingOutboxEntries,
   describeHouseholdSyncStatus,
+  failedOutboxLabel,
   formatLastSync,
   isHouseholdSyncSnapshot,
   pendingOutboxLabel,
@@ -69,6 +71,41 @@ test('signed-out falls back to local-only without a refresh action', () => {
   assert.equal(view.needsSignIn, true);
   assert.match(view.headline, /Signed out/);
   assert.match(view.detail, /stay on this device/);
+});
+
+test('paused launch restore and config failures surface as setup/sync issues instead of signed-out', () => {
+  const config = describeHouseholdSyncStatus(
+    { mode: 'local-only', errorKind: 'config', errorSource: 'restore' },
+    NOW
+  );
+  assert.equal(config.badge, 'Setup issue');
+  assert.equal(config.tone, 'error');
+  assert.match(config.headline, /not ready/i);
+  assert.equal(config.needsSignIn, false);
+
+  const transient = describeHouseholdSyncStatus(
+    { mode: 'local-only', errorKind: 'transient', errorSource: 'restore', accountDid: 'did:plc:alice' },
+    NOW
+  );
+  assert.equal(transient.badge, 'Sync issue');
+  assert.equal(transient.tone, 'error');
+  assert.match(transient.headline, /restore household sync/i);
+  assert.equal(transient.needsSignIn, false);
+  assert.equal(transient.showRefresh, false);
+
+  const signedOutConfig = describeHouseholdSyncStatus(
+    { mode: 'signed-out', errorKind: 'config' },
+    NOW
+  );
+  assert.equal(signedOutConfig.badge, 'Setup issue');
+  assert.equal(signedOutConfig.needsSignIn, false);
+
+  const signedOutOffline = describeHouseholdSyncStatus(
+    { mode: 'signed-out', errorKind: 'transient', online: false },
+    NOW
+  );
+  assert.equal(signedOutOffline.badge, 'Offline');
+  assert.equal(signedOutOffline.needsSignIn, false);
 });
 
 test('connected shared status exposes account, Space, last sync, pending count, and refresh', () => {
@@ -266,6 +303,52 @@ test('countPendingOutboxEntries counts sendable entries only', () => {
   assert.equal(countPendingOutboxEntries([], NOW), 0);
 });
 
+test('countFailedOutboxEntries separates permanent failures from sendable pending entries', () => {
+  const entries: EntryShape[] = [
+    entry({ status: 'pending' }),
+    entry({ status: 'in_flight', attempts: 1, inFlightUntil: NOW + 5_000 }),
+    entry({ status: 'failed', attempts: 2, recoverable: true }),
+    entry({ status: 'failed', attempts: 2 }),
+    entry({ status: 'failed', attempts: 5, exhausted: true }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW - 1 }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW + 5_000 })
+  ];
+  assert.equal(countPendingOutboxEntries(entries, NOW), 5);
+  assert.equal(countFailedOutboxEntries(entries, NOW), 3);
+  assert.equal(countFailedOutboxEntries([], NOW), 0);
+});
+
+test('shared status surfaces failed outbox count separately and as an error even without an errorKind', () => {
+  const view = describeHouseholdSyncStatus(
+    {
+      mode: 'shared',
+      online: true,
+      accountDid: 'did:plc:alice',
+      pendingOutboxCount: 0,
+      failedOutboxCount: 2
+    },
+    NOW
+  );
+  assert.equal(view.badge, 'Sync issue');
+  assert.equal(view.tone, 'error');
+  assert.match(view.headline, /Some changes didn’t sync/);
+  assert.match(view.detail, /need attention/i);
+  assert.equal(view.pendingLabel, '0 changes');
+  assert.equal(view.failedOutboxCount, 2);
+  assert.equal(view.hasFailedOutbox, true);
+  assert.equal(view.failedLabel, '2 changes need attention');
+  assert.equal(view.needsSignIn, false);
+  assert.equal(view.canRefresh, true);
+
+  const pendingView = describeHouseholdSyncStatus(
+    { mode: 'shared', online: true, pendingOutboxCount: 1, failedOutboxCount: 0 },
+    NOW
+  );
+  assert.equal(pendingView.badge, 'Connected');
+  assert.equal(pendingView.hasFailedOutbox, false);
+  assert.equal(pendingView.failedLabel, '0 changes');
+});
+
 test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(pendingOutboxLabel(0), '0 changes');
   assert.equal(pendingOutboxLabel(1), '1 change');
@@ -273,6 +356,28 @@ test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(pendingOutboxLabel(-3), '0 changes');
   assert.equal(pendingOutboxLabel(Number.NaN), '0 changes');
   assert.equal(pendingOutboxLabel(2.9), '2 changes');
+  assert.equal(failedOutboxLabel(0), '0 changes');
+  assert.equal(failedOutboxLabel(1), '1 change needs attention');
+  assert.equal(failedOutboxLabel(3), '3 changes need attention');
+});
+
+test('SettingsSheet hides local-only import and reset actions in shared mode with accurate copy', () => {
+  const settings = readFileSync(
+    new URL('../src/components/SettingsSheet.svelte', import.meta.url),
+    'utf8'
+  );
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(settings, /import type \{[\s\S]*?HouseholdSyncMode/);
+  assert.match(settings, /export let syncMode: HouseholdSyncMode = 'local-only'/);
+  assert.match(settings, /\$: sharedMode = syncMode === 'shared'/);
+  assert.match(
+    settings,
+    /\{#if !sharedMode\}\s*<button[^>]*on:click=\{\(\) => importInput\.click\(\)\}/
+  );
+  assert.match(settings, /\{#if !sharedMode\}\s*<h3 class="spaced">Try or reset<\/h3>/);
+  assert.match(settings, /Importing a backup and clearing pantry data are available in local-only mode/);
+  assert.match(settings, /use Household sync above to leave or export shared records/);
+  assert.match(app, /<SettingsSheet[\s\S]*?syncMode=\{syncStatus\.mode\}/);
 });
 
 test('formatLastSync handles missing, recent, and older timestamps deterministically', () => {

@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
 
-  function undo(id: string, movementId?: string) {
-    if (movementId && pantry.undoMovement(movementId)) {
-      toasts.push({ text: 'Change undone' }, 2000);
+  async function undo(id: string, movementId?: string) {
+    try {
+      if (movementId && (await activePantry.undoMovement(movementId))) {
+        toasts.push({ text: 'Change undone' }, 2000);
+      }
+    } catch {
+      toasts.push({ text: 'Could not undo that change' }, 2600);
     }
     toasts.dismiss(id);
   }

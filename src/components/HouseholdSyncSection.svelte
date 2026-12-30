@@ -312,7 +312,17 @@
           <dt>Waiting to sync</dt>
           <dd>{view.pendingLabel}</dd>
         </div>
+        {#if view.hasFailedOutbox}
+          <div>
+            <dt>Needs attention</dt>
+            <dd>{view.failedLabel}</dd>
+          </div>
+        {/if}
       </dl>
+
+      {#if current.error && view.tone === 'error'}
+        <p class="sync-error-detail">{current.error}</p>
+      {/if}
 
       {#if view.showRefresh}
         <button
@@ -589,6 +599,7 @@
   .sync-details dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
   .sync-details dd.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; }
   .refresh-btn { min-height: 48px; width: 100%; }
+  .sync-error-detail { margin: 0; font-size: 0.78rem; line-height: 1.4; color: #9e3526; overflow-wrap: anywhere; }
   .connect-block { margin-top: 10px; }
   .connect-btn { min-height: 48px; }
   .connect-note, .connect-error { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
-  import { shoppingList, selectedShoppingItems } from '../lib/shoppingList';
+  import { activeShoppingList, selectedShoppingItems } from '../lib/shoppingList';
   import { DATA_PROFILE } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import { filterAndSortItems, stockStatus } from '../lib/pantry';
@@ -41,16 +41,16 @@
     return () => observer.disconnect();
   });
 
-  $: allCount = $pantry.items.length;
-  $: outCount = $pantry.items.filter((item) => stockStatus(item) === 'out').length;
-  $: lowCount = $pantry.items.filter((item) => stockStatus(item) === 'low').length;
+  $: allCount = $activePantry.items.length;
+  $: outCount = $activePantry.items.filter((item) => stockStatus(item) === 'out').length;
+  $: lowCount = $activePantry.items.filter((item) => stockStatus(item) === 'low').length;
   $: needCount = outCount + lowCount;
-  $: selectedIds = new Set($shoppingList);
-  $: selectedItems = selectedShoppingItems($pantry.items, $shoppingList);
+  $: selectedIds = new Set($activeShoppingList);
+  $: selectedItems = selectedShoppingItems($activePantry.items, $activeShoppingList);
   $: listCount = selectedItems.length;
   $: queueCount = $scanQueue.items.length;
   $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
-  $: visibleItems = filterAndSortItems($pantry.items, $pantry.movements, { query, filter, sort });
+  $: visibleItems = filterAndSortItems($activePantry.items, $activePantry.movements, { query, filter, sort });
   $: if (allCount === 0 && searchOpen) {
     searchOpen = false;
     query = '';
@@ -71,18 +71,22 @@
     searchInput?.focus();
   }
 
-  function quickAdjust(item: PantryItem, delta: number, event: MouseEvent) {
+  async function quickAdjust(item: PantryItem, delta: number, event: MouseEvent) {
     event.stopPropagation();
-    const movement = pantry.adjustItem(item.id, delta, 'manual');
-    if (movement) {
-      toasts.push(
-        {
-          text: `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
-          detail: `${movement.quantityAfter} in pantry`,
-          undoMovementId: movement.id
-        },
-        3000
-      );
+    try {
+      const movement = await activePantry.adjustItem(item.id, delta, 'manual');
+      if (movement) {
+        toasts.push(
+          {
+            text: `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
+            detail: `${movement.quantityAfter} in pantry`,
+            undoMovementId: movement.id
+          },
+          3000
+        );
+      }
+    } catch {
+      toasts.push({ text: 'Could not update that item' }, 2600);
     }
   }
 
@@ -241,7 +245,7 @@
             <button
               type="button"
               class="item-main"
-              on:click={() => (pickMode ? shoppingList.toggle(item.id) : onOpenItem(item.id))}
+              on:click={() => (pickMode ? void activeShoppingList.toggle(item.id) : onOpenItem(item.id))}
             >
               <ItemImage image={item.image} name={item.name} />
               <div class="item-text">
@@ -264,17 +268,17 @@
                   class="pick-input"
                   checked={isPicked}
                   aria-label="Put {item.name} on shopping list"
-                  on:change={() => shoppingList.toggle(item.id)}
+                  on:change={() => void activeShoppingList.toggle(item.id)}
                 />
                 <span class="pick-box" aria-hidden="true"><Icon name="check" size={19} strokeWidth={3} /></span>
               </label>
             {:else}
               <div class="card-controls">
-                <button type="button" class="qty-btn minus" aria-label="Use one {item.name}" disabled={item.quantity === 0} on:click={(e) => quickAdjust(item, -1, e)}>
+                <button type="button" class="qty-btn minus" aria-label="Use one {item.name}" disabled={item.quantity === 0} on:click={(e) => void quickAdjust(item, -1, e)}>
                   <Icon name="minus" size={17} strokeWidth={2.4} />
                 </button>
                 <span class="qty-value" class:zero={item.quantity === 0} aria-label="{item.quantity} in stock">{item.quantity}</span>
-                <button type="button" class="qty-btn plus" aria-label="Add one {item.name}" on:click={(e) => quickAdjust(item, 1, e)}>
+                <button type="button" class="qty-btn plus" aria-label="Add one {item.name}" on:click={(e) => void quickAdjust(item, 1, e)}>
                   <Icon name="plus" size={17} strokeWidth={2.4} />
                 </button>
               </div>

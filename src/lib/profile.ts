@@ -13,7 +13,9 @@ export function storageKeysForProfile(profile: DataProfile) {
     data: `${prefix}-data-v1`,
     lookup: `${prefix}-product-lookup-v1`,
     scanQueue: `${prefix}-scan-queue-v1`,
-    shoppingList: `${prefix}-shopping-list-v1`
+    shoppingList: `${prefix}-shopping-list-v1`,
+    authSession: `${prefix}-atproto-auth-v1`,
+    householdSpace: `${prefix}-household-space-v1`
   };
 }
 

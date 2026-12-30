@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { isValidBarcode, normalizeBarcode } from '../lib/pantry';
   import { lookupProduct } from '../lib/lookup';
   import { scanQueue, updateRepeatScanGuard, type RepeatScanGuard } from '../lib/scanQueue';
@@ -362,7 +362,7 @@
       if (!destroyed && feedbackToken === scanFeedbackToken) playScanFeedback(kind);
     };
 
-    const existing = pantry.findByBarcode(code);
+    const existing = activePantry.findByBarcode(code);
     if (mode === 'add') {
       const result = scanQueue.addScan({
         barcode: code,
