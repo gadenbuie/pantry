@@ -27,6 +27,7 @@ import {
 } from '../src/lib/atproto/space.ts';
 import { PANTRY_SPACE_NSID } from '../src/lib/shared/records.ts';
 import { isValidTid } from '../src/lib/shared/tid.ts';
+import { AuthError } from '../src/lib/atproto/oauth.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const SPACE_SOURCE = readFileSync(resolve(REPO_ROOT, 'src/lib/atproto/space.ts'), 'utf8');
@@ -674,6 +675,9 @@ class XrpcAuthenticationError extends XrpcResponseError {
 class XrpcInternalError extends Error {
   name = 'XrpcInternalError';
   readonly error = 'InternalServerError';
+  constructor(message?: string, options?: ErrorOptions) {
+    super(message, options);
+  }
   shouldRetry(): boolean {
     return false;
   }
@@ -682,8 +686,11 @@ class XrpcInternalError extends Error {
 class XrpcFetchError extends XrpcInternalError {
   name = 'XrpcFetchError';
   private readonly retry: boolean;
-  constructor(retry = true) {
-    super('fetch failed');
+  constructor(retry = true, cause?: unknown) {
+    super(
+      cause instanceof Error ? `Unexpected fetchHandler() error: ${cause.message}` : 'fetch failed',
+      cause !== undefined ? { cause } : undefined
+    );
     this.retry = retry;
   }
   override shouldRetry(): boolean {
@@ -712,6 +719,24 @@ class TokenRevokedError extends Error {
   constructor(sub: string, message = 'revoked') {
     super(message);
     this.sub = sub;
+  }
+}
+
+class TokenRefreshError extends Error {
+  readonly sub: string;
+  constructor(sub: string, message = 'refresh failed') {
+    super(message);
+    this.sub = sub;
+  }
+}
+
+class OAuthCallbackError extends Error {
+  readonly params: URLSearchParams;
+  readonly state?: string;
+  constructor(params: URLSearchParams, message = 'callback failed') {
+    super(message);
+    this.params = params;
+    this.state = params.get('state') ?? undefined;
   }
 }
 
@@ -869,6 +894,97 @@ test('normalizeSpaceError maps SDK/OAuth/validation failures to typed kinds', ()
       retryable: false
     },
     {
+      label: 'XrpcFetchError wrapping TokenRefreshError',
+      error: new XrpcFetchError(true, new TokenRefreshError(AUTHORITY_DID)),
+      kind: 'session',
+      code: 'TokenRefreshError',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping TokenRevokedError',
+      error: new XrpcFetchError(true, new TokenRevokedError(AUTHORITY_DID)),
+      kind: 'session',
+      code: 'TokenRevokedError',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping token error shape without class name',
+      error: new XrpcFetchError(true, Object.assign(new Error('expired'), { sub: AUTHORITY_DID })),
+      kind: 'session',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping session AuthError from the OAuth adapter',
+      error: new XrpcFetchError(
+        true,
+        new AuthError({
+          kind: 'session',
+          code: 'not_signed_in',
+          expectedSession: true,
+          retryable: false,
+          message: 'No active AT Protocol session'
+        })
+      ),
+      kind: 'session',
+      code: 'not_signed_in',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping AuthMethodUnsatisfiableError message fallback',
+      error: new XrpcFetchError(true, new Error('Failed to load private key')),
+      kind: 'session',
+      code: 'AuthMethodUnsatisfiableError',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping OAuth invalid_grant',
+      error: new XrpcFetchError(true, new OAuthResponseError(400, 'invalid_grant')),
+      kind: 'session',
+      code: 'invalid_grant',
+      status: 400,
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping OAuth callback error',
+      error: new XrpcFetchError(
+        true,
+        new OAuthCallbackError(
+          new URLSearchParams({
+            error: 'login_required',
+            error_description: 'User must sign in again',
+            state: 'state-1'
+          })
+        )
+      ),
+      kind: 'auth',
+      code: 'login_required',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping AbortError',
+      error: new XrpcFetchError(true, Object.assign(new Error('aborted'), { name: 'AbortError' })),
+      kind: 'transient',
+      code: 'aborted',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError wrapping AbortError DOMException',
+      error: new XrpcFetchError(true, new DOMException('The operation was aborted', 'AbortError')),
+      kind: 'transient',
+      code: 'aborted',
+      retryable: false
+    },
+    {
+      label: 'XrpcFetchError walking nested cause chain',
+      error: new XrpcFetchError(
+        true,
+        new Error('outer wrapper', { cause: new TokenRefreshError(AUTHORITY_DID) })
+      ),
+      kind: 'session',
+      code: 'TokenRefreshError',
+      retryable: false
+    },
+    {
       label: 'XrpcInternalError',
       error: new XrpcInternalError('internal'),
       kind: 'permanent',
@@ -907,6 +1023,26 @@ test('normalizeSpaceError maps SDK/OAuth/validation failures to typed kinds', ()
       label: 'AuthMethodUnsatisfiableError',
       error: new AuthMethodUnsatisfiableError('unsupported auth method'),
       kind: 'session'
+    },
+    {
+      label: 'AuthMethodUnsatisfiableError message fallback',
+      error: new Error('Client authentication method "none" no longer supported'),
+      kind: 'session',
+      code: 'AuthMethodUnsatisfiableError',
+      retryable: false
+    },
+    {
+      label: 'OAuth adapter session AuthError',
+      error: new AuthError({
+        kind: 'session',
+        code: 'not_signed_in',
+        expectedSession: true,
+        retryable: false,
+        message: 'No active AT Protocol session'
+      }),
+      kind: 'session',
+      code: 'not_signed_in',
+      retryable: false
     },
     {
       label: 'OAuth 429',

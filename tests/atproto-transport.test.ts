@@ -190,8 +190,8 @@ class XrpcAuthenticationError extends XrpcResponseError {
 class XrpcFetchError extends Error {
   error = 'InternalServerError';
   #retryable: boolean;
-  constructor(retryable = true, message = 'network failed') {
-    super(message);
+  constructor(retryable = true, message = 'network failed', cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
     this.#retryable = retryable;
   }
   shouldRetry(): boolean {
@@ -1339,6 +1339,30 @@ test('normalizeTransportError maps SDK, OAuth, fetch, XRPC, and validation error
       expected: { kind: 'permanent', retryable: false }
     },
     {
+      name: 'XrpcFetchError wrapping TokenRefreshError',
+      error: new XrpcFetchError(true, 'network failed', new TokenRefreshError()),
+      expected: { kind: 'auth', code: 'TokenRefreshError', retryable: false }
+    },
+    {
+      name: 'XrpcFetchError wrapping TokenRevokedError',
+      error: new XrpcFetchError(true, 'network failed', new TokenRevokedError()),
+      expected: { kind: 'auth', code: 'TokenRevokedError', retryable: false }
+    },
+    {
+      name: 'XrpcFetchError wrapping OAuth invalid_grant',
+      error: new XrpcFetchError(true, 'network failed', new OAuthResponseError(400, 'invalid_grant')),
+      expected: { kind: 'auth', code: 'invalid_grant', status: 400, retryable: false }
+    },
+    {
+      name: 'XrpcFetchError wrapping AbortError',
+      error: new XrpcFetchError(
+        true,
+        'network failed',
+        Object.assign(new Error('aborted'), { name: 'AbortError' })
+      ),
+      expected: { kind: 'transient', code: 'aborted', retryable: false }
+    },
+    {
       name: 'XrpcInvalidResponseError 502',
       error: new XrpcInvalidResponseError(502, true),
       expected: { kind: 'transient', status: 502, retryable: true }
@@ -1455,6 +1479,30 @@ test('listAllRecords aborts on auth or rate-limit failures; methods classify SDK
     kind: 'transient',
     retryable: true
   });
+  backend.failures.clear();
+
+  backend.fail(
+    `listRecords:${MEMBER_A}:${PANTRY_ITEM_NSID}`,
+    new XrpcFetchError(true, 'network failed', new TokenRefreshError())
+  );
+  await expectTransportError(
+    transport.listAllRecords(makeAgent(), SPACE_URI, { collection: PANTRY_ITEM_NSID }),
+    { kind: 'auth', code: 'TokenRefreshError', retryable: false }
+  );
+
+  backend.failures.clear();
+  backend.fail(
+    `listRecords:${MEMBER_A}:${PANTRY_ITEM_NSID}`,
+    new XrpcFetchError(
+      true,
+      'network failed',
+      Object.assign(new Error('aborted'), { name: 'AbortError' })
+    )
+  );
+  await expectTransportError(
+    transport.listAllRecords(makeAgent(), SPACE_URI, { collection: PANTRY_ITEM_NSID }),
+    { kind: 'transient', code: 'aborted', retryable: false }
+  );
   backend.failures.clear();
 
   backend.fail(

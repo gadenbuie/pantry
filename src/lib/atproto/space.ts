@@ -418,12 +418,16 @@ function requireMemberspaceManager(manager: unknown, method: 'members' | 'putMem
 // SDK error normalization (no static import of SDK error classes)
 // ---------------------------------------------------------------------------
 
-const TOKEN_ERROR_CLASS_NAMES = new Set([
-  'TokenRefreshError',
-  'TokenRevokedError',
-  'TokenInvalidError',
-  'AuthMethodUnsatisfiableError'
-]);
+const TOKEN_ERROR_CLASS_NAMES = new Set(['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError']);
+
+const AUTH_METHOD_UNSATISFIABLE_MESSAGES = [
+  /^Client authentication method ".+" no longer supported$/,
+  /^Failed to load private key$/,
+  /^Unsupported auth method /
+];
+
+const AUTH_ERROR_KINDS = new Set(['session', 'callback', 'config', 'transient', 'unexpected']);
+const MAX_CAUSE_DEPTH = 8;
 
 const CONFIG_ERROR_CODES = new Set([
   'AppNotAuthorized',
@@ -549,6 +553,23 @@ function isTokenErrorShape(error: unknown): boolean {
   );
 }
 
+function isAuthErrorShape(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const kind = readStringField(error, 'kind');
+  return (
+    kind !== undefined &&
+    AUTH_ERROR_KINDS.has(kind) &&
+    typeof (error as { expectedSession?: unknown }).expectedSession === 'boolean'
+  );
+}
+
+function isAuthMethodUnsatisfiableError(names: readonly string[], message: string): boolean {
+  return (
+    names.includes('AuthMethodUnsatisfiableError') ||
+    AUTH_METHOD_UNSATISFIABLE_MESSAGES.some((pattern) => pattern.test(message))
+  );
+}
+
 function isOAuthResponseErrorShape(error: unknown): boolean {
   return (
     hasField(error, 'response') &&
@@ -595,6 +616,240 @@ function makeError(
   });
 }
 
+function classifyAbortFailure(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  if (names.includes('AbortError') || (error instanceof DOMException && error.name === 'AbortError')) {
+    return makeError('transient', {
+      code: 'aborted',
+      retryable: false,
+      message: errorMessage(error),
+      cause
+    });
+  }
+  return null;
+}
+
+function classifyAuthError(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  if (!names.includes('AuthError') && !isAuthErrorShape(error)) return null;
+  const message = errorMessage(error);
+  const code = readStringField(error, 'error') ?? readStringField(error, 'code');
+  const status = readStatus(error);
+  const kind = readStringField(error, 'kind');
+  const expectedSession = (error as { expectedSession?: unknown }).expectedSession === true;
+  const retryable = (error as { retryable?: unknown }).retryable;
+
+  if (kind === 'session' || expectedSession) {
+    return makeError('session', {
+      code: code ?? names[0] ?? 'AuthError',
+      status,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  if (kind === 'config') {
+    return makeError('config', { code, status, retryable: false, message, cause });
+  }
+  if (kind === 'callback') {
+    return makeError('auth', {
+      code: code ?? 'AuthError',
+      status,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  if (kind === 'transient') {
+    if (code === 'aborted') {
+      return makeError('transient', {
+        code: 'aborted',
+        status,
+        retryable: false,
+        message,
+        cause
+      });
+    }
+    return makeError('transient', {
+      code: code ?? 'AuthError',
+      status,
+      retryable: typeof retryable === 'boolean' ? retryable : true,
+      message,
+      cause
+    });
+  }
+  return makeError('permanent', {
+    code: code ?? names[0] ?? 'AuthError',
+    status,
+    retryable: false,
+    message,
+    cause
+  });
+}
+
+function classifySessionFailure(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  const message = errorMessage(error);
+  const code = readStringField(error, 'error') ?? readStringField(error, 'code');
+
+  const authError = classifyAuthError(error, cause);
+  if (authError) return authError;
+
+  const authMethodUnsatisfiable = isAuthMethodUnsatisfiableError(names, message);
+  if (
+    names.some((name) => TOKEN_ERROR_CLASS_NAMES.has(name)) ||
+    isTokenErrorShape(error) ||
+    authMethodUnsatisfiable
+  ) {
+    const fallback = authMethodUnsatisfiable
+      ? 'AuthMethodUnsatisfiableError'
+      : names[0] ?? 'SessionError';
+    return makeError('session', {
+      code: code ?? fallback,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  return null;
+}
+
+function classifyOAuthCallbackFailure(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  if (
+    !names.includes('OAuthCallbackError') &&
+    !(hasField(error, 'params') && hasField(error, 'state'))
+  ) {
+    return null;
+  }
+  const params = (error as { params?: unknown }).params;
+  const message = errorMessage(error);
+  const code = readStringField(error, 'error') ?? readStringField(error, 'code');
+  const oauthError = params instanceof URLSearchParams ? params.get('error') : null;
+  const description =
+    (params instanceof URLSearchParams ? params.get('error_description') : null) ?? message;
+  const callbackCode = oauthError ?? code ?? 'callback_error';
+  const kind: SpaceErrorKind =
+    oauthError && CONFIG_OAUTH_ERROR_CODES.has(oauthError) ? 'config' : 'auth';
+  return makeError(kind, {
+    code: callbackCode,
+    retryable: false,
+    message: description,
+    cause
+  });
+}
+
+function classifyOAuthResponseFailure(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  if (!names.includes('OAuthResponseError') && !isOAuthResponseErrorShape(error)) return null;
+  const message = errorMessage(error);
+  const code = readStringField(error, 'error') ?? readStringField(error, 'code');
+  const status = readStatus(error);
+  const payload = readObjectField(error, 'payload');
+  const oauthCode = code ?? (payload ? readStringField(payload, 'error') : undefined);
+
+  if (status === 429) {
+    return makeError('rate-limit', {
+      code: oauthCode ?? 'RateLimitExceeded',
+      status,
+      retryable: true,
+      message,
+      cause
+    });
+  }
+  if (status !== undefined && status >= 500) {
+    return makeError('transient', {
+      code: oauthCode ?? `http_${status}`,
+      status,
+      retryable: true,
+      message,
+      cause
+    });
+  }
+  if (oauthCode === 'invalid_grant') {
+    return makeError('session', {
+      code: oauthCode,
+      status,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  if (oauthCode !== undefined && CONFIG_OAUTH_ERROR_CODES.has(oauthCode)) {
+    return makeError('config', {
+      code: oauthCode,
+      status,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  if (status !== undefined && status >= 400 && status < 500) {
+    return makeError('config', {
+      code: oauthCode ?? `http_${status}`,
+      status,
+      retryable: false,
+      message,
+      cause
+    });
+  }
+  return makeError('transient', {
+    code: oauthCode,
+    status,
+    retryable: true,
+    message,
+    cause
+  });
+}
+
+function classifyFetchFailure(error: unknown, cause: unknown): SpaceError | null {
+  const names = errorClassNames(error);
+  if (
+    !FETCH_ERROR_CLASS_NAMES.has(names[0] ?? '') &&
+    !names.some((name) => FETCH_ERROR_CLASS_NAMES.has(name)) &&
+    !isFetchErrorShape(error)
+  ) {
+    return null;
+  }
+  const code = readStringField(error, 'error') ?? readStringField(error, 'code');
+  return makeError('transient', {
+    code: code ?? names[0] ?? 'FetchError',
+    retryable: true,
+    message: errorMessage(error),
+    cause
+  });
+}
+
+function readCause(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null || !('cause' in error)) return undefined;
+  return (error as { cause?: unknown }).cause;
+}
+
+/**
+ * Walk an XrpcFetchError's `.cause` chain (the real `@atproto/lex-rpc` wraps
+ * `agent.fetchHandler` rejections) and apply session/auth/callback/abort rules
+ * before falling back to the wrapper's retryability.
+ */
+function classifyCauseChain(wrapper: unknown): SpaceError | null {
+  const seen = new Set<object>();
+  if (typeof wrapper === 'object' && wrapper !== null) seen.add(wrapper);
+  let current = readCause(wrapper);
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined && current !== null; depth++) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) break;
+      seen.add(current);
+    }
+    const failure =
+      classifyAbortFailure(current, wrapper) ??
+      classifySessionFailure(current, wrapper) ??
+      classifyOAuthCallbackFailure(current, wrapper) ??
+      classifyOAuthResponseFailure(current, wrapper);
+    if (failure) return failure;
+    current = readCause(current);
+  }
+  return null;
+}
+
 /**
  * Classify SDK, OAuth, fetch, and validation failures into stable Space error
  * kinds. SDK classes are matched by constructor/error name and documented
@@ -611,108 +866,21 @@ export function normalizeSpaceError(error: unknown): SpaceError {
   const shouldRetry = readShouldRetry(error);
   const hasName = (name: string) => names.includes(name);
 
-  if (hasName('AbortError') || (error instanceof DOMException && error.name === 'AbortError')) {
-    return makeError('transient', { code: 'aborted', retryable: false, message, cause: error });
-  }
+  const abortFailure = classifyAbortFailure(error, error);
+  if (abortFailure) return abortFailure;
 
-  // OAuth session/token errors.
-  if (
-    TOKEN_ERROR_CLASS_NAMES.has(names[0] ?? '') ||
-    names.some((name) => TOKEN_ERROR_CLASS_NAMES.has(name)) ||
-    isTokenErrorShape(error)
-  ) {
-    return makeError('session', {
-      code: code ?? names[0] ?? 'SessionError',
-      retryable: false,
-      message,
-      cause: error
-    });
-  }
+  // OAuth session/token/auth-adapter errors.
+  const sessionFailure = classifySessionFailure(error, error);
+  if (sessionFailure) return sessionFailure;
 
-  if (hasName('OAuthCallbackError') || (hasField(error, 'params') && hasField(error, 'state'))) {
-    const params = (error as { params?: unknown }).params;
-    const oauthError = params instanceof URLSearchParams ? params.get('error') : null;
-    const description =
-      (params instanceof URLSearchParams ? params.get('error_description') : null) ?? message;
-    const callbackCode = oauthError ?? code ?? 'callback_error';
-    const kind: SpaceErrorKind = oauthError && CONFIG_OAUTH_ERROR_CODES.has(oauthError) ? 'config' : 'auth';
-    return makeError(kind, {
-      code: callbackCode,
-      retryable: false,
-      message: description,
-      cause: error
-    });
-  }
+  const callbackFailure = classifyOAuthCallbackFailure(error, error);
+  if (callbackFailure) return callbackFailure;
 
-  if (hasName('OAuthResponseError') || isOAuthResponseErrorShape(error)) {
-    const payload = readObjectField(error, 'payload');
-    const oauthCode = code ?? (payload ? readStringField(payload, 'error') : undefined);
-    if (status === 429) {
-      return makeError('rate-limit', {
-        code: oauthCode ?? 'RateLimitExceeded',
-        status,
-        retryable: true,
-        message,
-        cause: error
-      });
-    }
-    if (status !== undefined && status >= 500) {
-      return makeError('transient', {
-        code: oauthCode ?? `http_${status}`,
-        status,
-        retryable: true,
-        message,
-        cause: error
-      });
-    }
-    if (oauthCode === 'invalid_grant') {
-      return makeError('session', {
-        code: oauthCode,
-        status,
-        retryable: false,
-        message,
-        cause: error
-      });
-    }
-    if (oauthCode !== undefined && CONFIG_OAUTH_ERROR_CODES.has(oauthCode)) {
-      return makeError('config', {
-        code: oauthCode,
-        status,
-        retryable: false,
-        message,
-        cause: error
-      });
-    }
-    if (status !== undefined && status >= 400 && status < 500) {
-      return makeError('config', {
-        code: oauthCode ?? `http_${status}`,
-        status,
-        retryable: false,
-        message,
-        cause: error
-      });
-    }
-    return makeError('transient', {
-      code: oauthCode,
-      status,
-      retryable: true,
-      message,
-      cause: error
-    });
-  }
+  const oauthResponseFailure = classifyOAuthResponseFailure(error, error);
+  if (oauthResponseFailure) return oauthResponseFailure;
 
-  if (
-    FETCH_ERROR_CLASS_NAMES.has(names[0] ?? '') ||
-    names.some((name) => FETCH_ERROR_CLASS_NAMES.has(name)) ||
-    isFetchErrorShape(error)
-  ) {
-    return makeError('transient', {
-      code: code ?? names[0] ?? 'FetchError',
-      retryable: true,
-      message,
-      cause: error
-    });
-  }
+  const fetchFailure = classifyFetchFailure(error, error);
+  if (fetchFailure) return fetchFailure;
 
   // Local/space-policy SDK helpers.
   if (hasName('UnsupportedSpacePolicyError') || isUnsupportedSpacePolicyShape(error)) {
@@ -792,6 +960,8 @@ export function normalizeSpaceError(error: unknown): SpaceError {
       });
     }
     if (hasName('XrpcFetchError')) {
+      const causeFailure = classifyCauseChain(error);
+      if (causeFailure) return causeFailure;
       if (shouldRetry === false) {
         return makeError('permanent', {
           code: code ?? 'XrpcFetchError',
