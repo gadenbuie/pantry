@@ -1,6 +1,7 @@
 import { PANTRY_APP_URL } from './config.ts';
 import { PANTRY_SPACE_NSID } from '../shared/records.ts';
-import { isSpaceError, parseSpaceUri, type SpaceMember } from './space.ts';
+import { isSpaceError, parseSpaceUri, type SpaceAgentLike, type SpaceMember } from './space.ts';
+import { normalizeAuthError } from './oauth.ts';
 
 /**
  * Pure household invite-link and authority-flow helpers. No browser globals,
@@ -299,4 +300,471 @@ export function describeAuthorityError(
       ? error.message
       : 'Something went wrong. Your local pantry is unchanged.';
   return { kind: 'unknown', message, retryable: true };
+}
+
+
+// ---------------------------------------------------------------------------
+// Member join flow helpers (pure; no browser globals, network, or secrets)
+// ---------------------------------------------------------------------------
+
+export type JoinApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'revoked';
+
+export interface JoinApprovalResult {
+  readonly status: JoinApprovalStatus;
+  readonly message?: string;
+}
+
+export interface JoinApprovalContext {
+  readonly invite: PantryInvite;
+  readonly did: string;
+  readonly agent: SpaceAgentLike;
+}
+
+/** Injectable approval-status boundary for the member join flow. */
+export type JoinApprovalCheck = (
+  context: JoinApprovalContext
+) => JoinApprovalResult | Promise<JoinApprovalResult>;
+
+const JOIN_APPROVAL_STATUSES = new Set<JoinApprovalStatus>([
+  'pending',
+  'approved',
+  'rejected',
+  'expired',
+  'revoked'
+]);
+
+export function isJoinApprovalResult(value: unknown): value is JoinApprovalResult {
+  if (!value || typeof value !== 'object') return false;
+  const status = (value as { status?: unknown }).status;
+  if (typeof status !== 'string' || !JOIN_APPROVAL_STATUSES.has(status as JoinApprovalStatus)) {
+    return false;
+  }
+  const message = (value as { message?: unknown }).message;
+  return message === undefined || typeof message === 'string';
+}
+
+export interface JoinApprovalStatusView {
+  readonly status: JoinApprovalStatus;
+  readonly badge: string;
+  readonly tone: 'ok' | 'warn' | 'error';
+  readonly headline: string;
+  readonly detail: string;
+  readonly canRefresh: boolean;
+}
+
+/**
+ * User-facing copy for the approval-wait and terminal states. Keeps local-only
+ * data intact in every state; approval itself happens on the authority device.
+ */
+export function describeJoinApprovalStatus(
+  status: JoinApprovalStatus,
+  options: { did?: string | null; authority?: string | null } = {}
+): JoinApprovalStatusView {
+  const did = typeof options.did === 'string' && options.did.trim() ? options.did.trim() : null;
+  const authority =
+    typeof options.authority === 'string' && options.authority.trim()
+      ? options.authority.trim()
+      : null;
+  switch (status) {
+    case 'pending':
+      return {
+        status,
+        badge: 'Waiting for approval',
+        tone: 'warn',
+        headline: 'Waiting for the household authority to approve you',
+        detail: `The household authority approves member DIDs while signed in. Ask them to approve your DID${
+          did ? ` ${did}` : ''
+        }, then refresh. Your local pantry stays on this device until you choose to merge.`,
+        canRefresh: true
+      };
+    case 'approved':
+      return {
+        status,
+        badge: 'Approved',
+        tone: 'ok',
+        headline: 'You’re approved for this household Space',
+        detail:
+          'Next, choose whether to merge your local items into the shared pantry or start from the shared pantry. Your local-only data stays on this device until you choose.',
+        canRefresh: false
+      };
+    case 'rejected':
+      return {
+        status,
+        badge: 'Not approved',
+        tone: 'error',
+        headline: 'The household authority didn’t approve this request',
+        detail: `Ask${authority ? ` ${authority}` : ' the authority'} to approve your DID again, or use a different invite link. Your local pantry is unchanged.`,
+        canRefresh: true
+      };
+    case 'expired':
+      return {
+        status,
+        badge: 'Invite expired',
+        tone: 'error',
+        headline: 'This household invite has expired',
+        detail:
+          'Ask the household authority for a fresh invite link. Local-only mode keeps working with no account and your local pantry is unchanged.',
+        canRefresh: false
+      };
+    case 'revoked':
+      return {
+        status,
+        badge: 'Access removed',
+        tone: 'error',
+        headline: 'Household access was removed',
+        detail:
+          'The authority removed this member DID from the household Space. Ask them to approve it again, or keep using your local pantry.',
+        canRefresh: true
+      };
+  }
+}
+
+export type JoinFlowErrorKind =
+  | 'offline'
+  | 'auth'
+  | 'callback'
+  | 'config'
+  | 'transient'
+  | 'expired'
+  | 'revoked'
+  | 'rejected'
+  | 'unknown';
+
+export interface JoinFlowErrorView {
+  readonly kind: JoinFlowErrorKind;
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly fallbackLocal: boolean;
+}
+
+const JOIN_EXPIRED_CODES = new Set(['SpaceDeleted', 'SpaceNotFound', 'SpaceExpired', 'Expired']);
+const JOIN_REVOKED_CODES = new Set([
+  'NotAuthorized',
+  'AccountNotAuthorized',
+  'MemberRemoved',
+  'AccessRevoked',
+  'Revoked'
+]);
+const JOIN_REJECTED_CODES = new Set(['MemberRejected', 'Rejected', 'NotApproved']);
+
+/**
+ * Map sign-in / OAuth-return failures to safe join-flow copy. Every failure
+ * offers the local-only fallback and keeps local pantry data intact.
+ */
+export function describeJoinSignInError(
+  error: unknown,
+  options: { online?: boolean | null } = {}
+): JoinFlowErrorView {
+  if (options.online === false) {
+    return {
+      kind: 'offline',
+      message:
+        'You’re offline. Reconnect and try signing in again; local-only mode and your local pantry stay on this device.',
+      retryable: true,
+      fallbackLocal: true
+    };
+  }
+  const auth = normalizeAuthError(error);
+  switch (auth.kind) {
+    case 'session':
+      return {
+        kind: 'auth',
+        message:
+          'Your account session ended. Sign in again to finish joining the household. Local-only mode still works with no account and your local pantry is unchanged.',
+        retryable: true,
+        fallbackLocal: true
+      };
+    case 'callback':
+      return {
+        kind: 'callback',
+        message:
+          'Sign-in didn’t complete. Try signing in again; your local pantry is unchanged and local-only mode still works with no account.',
+        retryable: true,
+        fallbackLocal: true
+      };
+    case 'config':
+      return {
+        kind: 'config',
+        message:
+          'Household account sign-in isn’t ready on this public origin yet. Local-only mode is unchanged and needs no account.',
+        retryable: false,
+        fallbackLocal: true
+      };
+    case 'transient':
+      return {
+        kind: 'transient',
+        message:
+          'Couldn’t reach your account provider. Check your connection and try again; local-only mode still works with no account.',
+        retryable: true,
+        fallbackLocal: true
+      };
+    default:
+      return {
+        kind: 'unknown',
+        message:
+          'Sign-in failed. Try again; your local pantry is unchanged and local-only mode still works with no account.',
+        retryable: true,
+        fallbackLocal: true
+      };
+  }
+}
+
+/**
+ * Map approval-check failures (Space/offline) to safe join-flow copy.
+ * Expired, revoked, and rejected Space error codes become terminal states.
+ */
+export function describeJoinCheckError(
+  error: unknown,
+  options: { online?: boolean | null } = {}
+): JoinFlowErrorView {
+  if (options.online === false) {
+    return {
+      kind: 'offline',
+      message:
+        'You’re offline. Reconnect to check your household approval; your local pantry and local-only mode keep working.',
+      retryable: true,
+      fallbackLocal: true
+    };
+  }
+  if (isSpaceError(error)) {
+    const code = error.code;
+    switch (error.kind) {
+      case 'auth':
+      case 'session':
+        return {
+          kind: 'auth',
+          message:
+            'Sign in again to check your household approval. Local-only mode still works with no account and your local pantry is unchanged.',
+          retryable: false,
+          fallbackLocal: true
+        };
+      case 'authority':
+        return {
+          kind: 'rejected',
+          message:
+            'Only the Space authority can approve members. Ask the authority to approve your DID, then refresh.',
+          retryable: true,
+          fallbackLocal: true
+        };
+      case 'config':
+        return {
+          kind: 'config',
+          message:
+            'Household approval checking isn’t ready on this device yet. Local-only mode is unchanged and needs no account.',
+          retryable: false,
+          fallbackLocal: true
+        };
+      case 'conflict':
+        return {
+          kind: 'unknown',
+          message:
+            'That approval state already changed. Refresh to check your household approval again; your local pantry is unchanged.',
+          retryable: true,
+          fallbackLocal: true
+        };
+      case 'rate-limit':
+        return {
+          kind: 'transient',
+          message:
+            'Your PDS is busy right now. Wait a moment and refresh to check your household approval.',
+          retryable: true,
+          fallbackLocal: true
+        };
+      case 'transient':
+        return {
+          kind: 'transient',
+          message:
+            'Couldn’t reach your household Space to check approval. Try refreshing; your local pantry is unchanged and local-only mode still works.',
+          retryable: true,
+          fallbackLocal: true
+        };
+      case 'permanent':
+        if (code !== undefined && JOIN_EXPIRED_CODES.has(code)) {
+          return {
+            kind: 'expired',
+            message:
+              'This household invite has expired or the Space is no longer available. Ask the authority for a fresh invite. Local-only mode still works with no account.',
+            retryable: false,
+            fallbackLocal: true
+          };
+        }
+        if (code !== undefined && JOIN_REVOKED_CODES.has(code)) {
+          return {
+            kind: 'revoked',
+            message:
+              'Household access was removed or revoked. Ask the authority to approve your DID again; your local pantry is unchanged.',
+            retryable: true,
+            fallbackLocal: true
+          };
+        }
+        if (code !== undefined && JOIN_REJECTED_CODES.has(code)) {
+          return {
+            kind: 'rejected',
+            message:
+              'The household authority didn’t approve this member request. Ask them to approve your DID again or use a different invite link.',
+            retryable: true,
+            fallbackLocal: true
+          };
+        }
+        return {
+          kind: 'unknown',
+          message:
+            'That household invite couldn’t be checked. Ask the authority for a fresh link, or keep using your local pantry. Local-only mode still works.',
+          retryable: false,
+          fallbackLocal: true
+        };
+    }
+  }
+  return {
+    kind: 'unknown',
+    message:
+      'Couldn’t check household approval. Try refreshing; your local pantry is unchanged and local-only mode still works.',
+    retryable: true,
+    fallbackLocal: true
+  };
+}
+
+function hashParamsFor(url: URL): URLSearchParams | null {
+  if (url.hash.length <= 1) return null;
+  const raw = url.hash.slice(1);
+  if (!raw.includes('=')) return null;
+  return new URLSearchParams(raw);
+}
+
+function parseUrlAgainstExpected(input: string, expected: URL): URL | null {
+  try {
+    const url = new URL(input, expected);
+    if (url.origin !== expected.origin) return null;
+    if (url.pathname !== expected.pathname) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function locateInviteUrl(input: string, expected: URL): URL | null {
+  const direct = parseUrlAgainstExpected(input, expected);
+  if (direct) return direct;
+  const match = input.match(/https?:\/\/[^\s<>"']+/i);
+  if (!match) return null;
+  const candidate = match[0].replace(/[.,;:!?)\]}]+$/, '');
+  return parseUrlAgainstExpected(candidate, expected);
+}
+
+/**
+ * Tolerant invite parser for deep links, manual paste, and share messages.
+ * Accepts the Pantry invite link (or its relative `?pantry-invite=` query or
+ * `#pantry-invite=` hash form), the app-origin path with extra query params or
+ * hash fragments, and pasted share text containing the link. Unrelated query
+ * params and hash fragments are parsed around without being discarded or
+ * rewritten, and the token still has to decode to a valid Pantry Space invite.
+ */
+export function parseInviteLocation(
+  input: string,
+  options: { baseUrl?: string } = {}
+): PantryInvite | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (trimmed.length === 0 || trimmed.length > 4096) return null;
+  const expected = resolveBaseUrl(options.baseUrl);
+  if (!expected) return null;
+  const url = locateInviteUrl(trimmed, expected);
+  if (!url) return null;
+
+  const queryToken = url.searchParams.get(INVITE_QUERY_PARAM);
+  const queryAuthority = url.searchParams.get('authority');
+  const hashParams = hashParamsFor(url);
+  const hashToken = hashParams?.get(INVITE_QUERY_PARAM) ?? null;
+  const hashAuthority = hashParams?.get('authority') ?? null;
+  if (queryToken && hashToken && queryToken !== hashToken) return null;
+  const token = queryToken ?? hashToken;
+  if (!token) return null;
+  const invite = decodeInviteToken(token);
+  if (!invite) return null;
+  if (queryAuthority !== null && queryAuthority !== invite.authority) return null;
+  if (hashAuthority !== null && hashAuthority !== invite.authority) return null;
+  return invite;
+}
+
+/**
+ * Remove only the invite parameter from a Pantry-origin URL (query or hash),
+ * preserving every unrelated query parameter, hash fragment, path, and origin.
+ * Returns `null` for a non-Pantry-origin/path input.
+ */
+export function stripInviteParamFromUrl(
+  input: string,
+  options: { baseUrl?: string } = {}
+): string | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (trimmed.length === 0 || trimmed.length > 4096) return null;
+  const expected = resolveBaseUrl(options.baseUrl);
+  if (!expected) return null;
+  const url = parseUrlAgainstExpected(trimmed, expected);
+  if (!url) return null;
+  if (url.searchParams.has(INVITE_QUERY_PARAM)) {
+    url.searchParams.delete(INVITE_QUERY_PARAM);
+  }
+  const hashParams = hashParamsFor(url);
+  if (hashParams?.has(INVITE_QUERY_PARAM)) {
+    hashParams.delete(INVITE_QUERY_PARAM);
+    const remaining = hashParams.toString();
+    url.hash = remaining ? `#${remaining}` : '';
+  }
+  return url.toString();
+}
+
+export const PENDING_INVITE_SESSION_KEY = 'pantry-pending-invite';
+
+/** Shareable DID message the joining member copies or sends to the authority. */
+export function formatJoinShareBackText(invite: PantryInvite, did: string): string {
+  const memberDid = typeof did === 'string' ? did.trim() : '';
+  const lines = [
+    'Pantry household join request',
+    `Space: ${invite.spaceUri}`,
+    `Authority: ${invite.authority}`,
+    `Member DID: ${memberDid}`,
+    'Ask the household authority to approve this member DID in Pantry.'
+  ];
+  return lines.join('\n');
+}
+
+export const ISOLATED_CONTAINER_WARNING =
+  'Installed Home Screen apps and Safari tabs have separate storage and sign-in sessions, so sign in in the container where you opened this invite.';
+
+export interface AppContainerView {
+  readonly kind: 'standalone' | 'browser';
+  readonly label: string;
+  readonly origin: string | null;
+  readonly sessionNote: string;
+}
+
+/**
+ * Name which browser container currently holds the session (installed PWA vs
+ * browser tab). Storage and OAuth sessions are isolated per container.
+ */
+export function describeAppContainer(
+  input: { standalone?: boolean | null; origin?: string | null } = {}
+): AppContainerView {
+  const standalone = input.standalone === true;
+  const origin =
+    typeof input.origin === 'string' && input.origin.trim() ? input.origin.trim() : null;
+  if (standalone) {
+    return {
+      kind: 'standalone',
+      label: 'Installed Home Screen app',
+      origin,
+      sessionNote: `This invite is open in the installed app container${
+        origin ? ` (${origin})` : ''
+      }. ${ISOLATED_CONTAINER_WARNING}`
+    };
+  }
+  return {
+    kind: 'browser',
+    label: 'Browser tab',
+    origin,
+    sessionNote: `This invite is open in a browser tab container${
+      origin ? ` (${origin})` : ''
+    }. ${ISOLATED_CONTAINER_WARNING}`
+  };
 }

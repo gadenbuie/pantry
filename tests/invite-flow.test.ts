@@ -11,12 +11,23 @@ import {
   describeAuthorityError,
   encodeInviteToken,
   findSpaceMember,
+  ISOLATED_CONTAINER_WARNING,
+  PENDING_INVITE_SESSION_KEY,
+  describeAppContainer,
+  describeJoinApprovalStatus,
+  describeJoinCheckError,
+  describeJoinSignInError,
   formatInviteLink,
   formatInviteShareText,
+  formatJoinShareBackText,
   isExistingMember,
+  isJoinApprovalResult,
   normalizeMemberDid,
-  parseInviteLink
+  parseInviteLink,
+  parseInviteLocation,
+  stripInviteParamFromUrl
 } from '../src/lib/atproto/invite.ts';
+import { AuthError } from '../src/lib/atproto/oauth.ts';
 import { SpaceError, type SpaceMember } from '../src/lib/atproto/space.ts';
 
 const ALICE = 'did:plc:alice';
@@ -315,4 +326,345 @@ test('HouseholdSyncSection and SettingsSheet mount the authority flow behind inj
   assert.match(settings, /\{spaceService\}[\s\S]*?\{spaceAgent\}[\s\S]*?\{spaceUri\}[\s\S]*?\{spaceOnline\}[\s\S]*?\{inviteBaseUrl\}[\s\S]*?\{onSpaceCreated\}[\s\S]*?\{onMembersChanged\}/);
   assert.match(settings, /spaceOnline/);
   assert.match(settings, /inviteBaseUrl/);
+});
+
+
+test('parseInviteLocation tolerates links, query/hash forms, share text, and unrelated app state', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
+  const decorated = new URL(link);
+  decorated.searchParams.set('view', 'settings');
+  decorated.searchParams.set('keep', '1');
+  decorated.hash = 'section=household&note=hello';
+
+  assert.equal(parseInviteLocation(link)?.spaceUri, SPACE_URI);
+  assert.equal(parseInviteLocation(` ${decorated.toString()} `)?.spaceUri, SPACE_URI);
+  assert.equal(
+    parseInviteLocation(`?${INVITE_QUERY_PARAM}=${token}&view=settings#section=household`)?.spaceUri,
+    SPACE_URI
+  );
+  assert.equal(
+    parseInviteLocation(`#${INVITE_QUERY_PARAM}=${token}&section=household`)?.spaceUri,
+    SPACE_URI
+  );
+  assert.equal(
+    parseInviteLocation(`#section=household&${INVITE_QUERY_PARAM}=${token}`)?.spaceUri,
+    SPACE_URI
+  );
+  assert.equal(
+    parseInviteLocation(`Join my Pantry household Space on AT Protocol. ${decorated.toString()}.`)
+      ?.spaceUri,
+    SPACE_URI
+  );
+  assert.equal(parseInviteLocation(link, { baseUrl: APP_URL })?.authority, ALICE);
+
+  const customBase = 'https://example.test/pantry?x=1#frag';
+  const customLink = createInviteLink(SPACE_URI, { baseUrl: customBase })!;
+  assert.equal(parseInviteLocation(customLink, { baseUrl: customBase })?.spaceUri, SPACE_URI);
+  assert.equal(parseInviteLocation(customLink), null, 'default parser rejects non-Pantry origin');
+
+  assert.equal(parseInviteLocation(`?${INVITE_QUERY_PARAM}=${token}&authority=${BOB}`), null);
+  assert.equal(parseInviteLocation(`?${INVITE_QUERY_PARAM}=${token}#authority=${BOB}`), null);
+  assert.equal(
+    parseInviteLocation(`?${INVITE_QUERY_PARAM}=${token}&authority=${ALICE}`)?.spaceUri,
+    SPACE_URI
+  );
+  assert.equal(
+    parseInviteLocation(`?${INVITE_QUERY_PARAM}=${token}#${INVITE_QUERY_PARAM}=${token.slice(0, -1)}`),
+    null,
+    'conflicting query and hash invite tokens are rejected'
+  );
+  assert.equal(parseInviteLocation(`/other?${INVITE_QUERY_PARAM}=${token}`), null);
+  assert.equal(parseInviteLocation(`https://evil.test/?${INVITE_QUERY_PARAM}=${token}`), null);
+  assert.equal(parseInviteLocation(`?${INVITE_QUERY_PARAM}=not-a-token`), null);
+  assert.equal(parseInviteLocation('?view=settings#section=household'), null);
+  assert.equal(parseInviteLocation(''), null);
+  assert.equal(parseInviteLocation('just some text without a link'), null);
+});
+
+test('stripInviteParamFromUrl removes only the invite parameter and preserves unrelated query/hash', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
+
+  const decorated = new URL(link);
+  decorated.searchParams.set('view', 'settings');
+  decorated.searchParams.set('tab', 'sync');
+  decorated.hash = 'section=household&note=1';
+  const cleaned = stripInviteParamFromUrl(decorated.toString());
+  assert.equal(
+    cleaned,
+    'https://pantry.grrrck.xyz/?view=settings&tab=sync#section=household&note=1'
+  );
+  assert.ok(cleaned && !cleaned.includes(INVITE_QUERY_PARAM));
+
+  const hashOnly = stripInviteParamFromUrl(
+    `/?view=settings#${INVITE_QUERY_PARAM}=${token}&section=household`
+  );
+  assert.ok(hashOnly);
+  assert.ok(hashOnly?.includes('view=settings'));
+  assert.ok(hashOnly?.includes('#section=household'));
+  assert.ok(!hashOnly?.includes(INVITE_QUERY_PARAM));
+
+  assert.equal(
+    stripInviteParamFromUrl('/?other=1#frag'),
+    'https://pantry.grrrck.xyz/?other=1#frag'
+  );
+  const customBase = 'https://example.test/pantry';
+  assert.equal(
+    stripInviteParamFromUrl(
+      `https://example.test/pantry?${INVITE_QUERY_PARAM}=${token}&x=1#frag`,
+      { baseUrl: customBase }
+    ),
+    'https://example.test/pantry?x=1#frag'
+  );
+  assert.equal(stripInviteParamFromUrl(`https://evil.test/?${INVITE_QUERY_PARAM}=${token}`), null);
+  assert.equal(stripInviteParamFromUrl(''), null);
+});
+
+test('DID share-back text and container warning identify the session container', () => {
+  const invite = createPantryInvite(SPACE_URI)!;
+  const text = formatJoinShareBackText(invite, `  ${BOB}  `);
+  assert.match(text, /Pantry household join request/);
+  assert.ok(text.includes(`Space: ${SPACE_URI}`));
+  assert.ok(text.includes(`Authority: ${ALICE}`));
+  assert.ok(text.includes(`Member DID: ${BOB}`));
+  assert.match(text, /approve this member DID/i);
+  assert.equal(PENDING_INVITE_SESSION_KEY, 'pantry-pending-invite');
+
+  assert.match(ISOLATED_CONTAINER_WARNING, /Installed Home Screen apps/);
+  assert.match(ISOLATED_CONTAINER_WARNING, /Safari tabs/);
+  assert.match(ISOLATED_CONTAINER_WARNING, /separate storage and sign-in sessions/);
+
+  const standalone = describeAppContainer({
+    standalone: true,
+    origin: 'https://pantry.grrrck.xyz'
+  });
+  assert.equal(standalone.kind, 'standalone');
+  assert.equal(standalone.label, 'Installed Home Screen app');
+  assert.equal(standalone.origin, 'https://pantry.grrrck.xyz');
+  assert.match(standalone.sessionNote, /installed app container/);
+  assert.match(standalone.sessionNote, /Safari tabs/);
+  assert.match(standalone.sessionNote, /separate storage/);
+  assert.ok(standalone.sessionNote.includes('https://pantry.grrrck.xyz'));
+
+  const browser = describeAppContainer({
+    standalone: false,
+    origin: '  https://pantry.grrrck.xyz  '
+  });
+  assert.equal(browser.kind, 'browser');
+  assert.equal(browser.label, 'Browser tab');
+  assert.equal(browser.origin, 'https://pantry.grrrck.xyz');
+  assert.match(browser.sessionNote, /browser tab container/);
+  assert.match(browser.sessionNote, /installed Home Screen app/i);
+  assert.match(browser.sessionNote, /separate storage/);
+
+  const empty = describeAppContainer();
+  assert.equal(empty.kind, 'browser');
+  assert.equal(empty.origin, null);
+});
+
+test('describeJoinSignInError maps offline and AuthError kinds with local-only fallback', () => {
+  const offline = describeJoinSignInError(new Error('network'), { online: false });
+  assert.equal(offline.kind, 'offline');
+  assert.equal(offline.retryable, true);
+  assert.equal(offline.fallbackLocal, true);
+  assert.match(offline.message, /offline/i);
+  assert.match(offline.message, /local-only/i);
+  assert.match(offline.message, /local pantry/i);
+
+  const cases: Array<[ConstructorParameters<typeof AuthError>[0]['kind'], string, boolean, RegExp]> = [
+    ['session', 'auth', true, /local-only/i],
+    ['callback', 'callback', true, /local pantry/i],
+    ['config', 'config', false, /local-only/i],
+    ['transient', 'transient', true, /connection/i],
+    ['unexpected', 'unknown', true, /local-only/i]
+  ];
+  for (const [authKind, expectedKind, retryable, copy] of cases) {
+    const view = describeJoinSignInError(
+      new AuthError({ kind: authKind, message: 'raw provider detail' }),
+      { online: true }
+    );
+    assert.equal(view.kind, expectedKind, authKind);
+    assert.equal(view.retryable, retryable, authKind);
+    assert.equal(view.fallbackLocal, true, authKind);
+    assert.match(view.message, copy, authKind);
+    assert.equal(view.message.includes('raw provider detail'), false, 'safe copy never leaks raw error text');
+  }
+  const unknown = describeJoinSignInError(new Error('boom'), { online: true });
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(unknown.retryable, true);
+  assert.equal(unknown.fallbackLocal, true);
+  assert.equal(unknown.message.includes('boom'), false);
+});
+
+test('describeJoinCheckError maps offline, Space errors, and terminal codes safely', () => {
+  const offline = describeJoinCheckError(new Error('network'), { online: false });
+  assert.equal(offline.kind, 'offline');
+  assert.equal(offline.retryable, true);
+  assert.equal(offline.fallbackLocal, true);
+  assert.match(offline.message, /offline/i);
+  assert.match(offline.message, /local pantry/i);
+
+  const cases: Array<[ConstructorParameters<typeof SpaceError>[0], string, boolean, RegExp]> = [
+    [{ kind: 'auth', message: 'x' }, 'auth', false, /sign in again/i],
+    [{ kind: 'session', message: 'x' }, 'auth', false, /sign in again/i],
+    [{ kind: 'authority', message: 'x' }, 'rejected', true, /authority/i],
+    [{ kind: 'config', message: 'x' }, 'config', false, /local-only/i],
+    [{ kind: 'conflict', message: 'x' }, 'unknown', true, /refresh/i],
+    [{ kind: 'rate-limit', message: 'x' }, 'transient', true, /busy/i],
+    [{ kind: 'transient', message: 'x' }, 'transient', true, /local pantry/i],
+    [{ kind: 'permanent', code: 'SpaceDeleted', message: 'x' }, 'expired', false, /fresh invite/i],
+    [{ kind: 'permanent', code: 'SpaceNotFound', message: 'x' }, 'expired', false, /local-only/i],
+    [{ kind: 'permanent', code: 'NotAuthorized', message: 'x' }, 'revoked', true, /revoked/i],
+    [{ kind: 'permanent', code: 'MemberRejected', message: 'x' }, 'rejected', true, /didn’t approve/i],
+    [{ kind: 'permanent', code: 'SomethingElse', message: 'x' }, 'unknown', false, /local pantry/i]
+  ];
+  for (const [errorOptions, expectedKind, retryable, copy] of cases) {
+    const view = describeJoinCheckError(new SpaceError(errorOptions), { online: true });
+    assert.equal(view.kind, expectedKind, errorOptions.kind + ':' + String(errorOptions.code));
+    assert.equal(view.retryable, retryable, errorOptions.kind);
+    assert.equal(view.fallbackLocal, true, errorOptions.kind);
+    assert.match(view.message, copy, errorOptions.kind);
+  }
+
+  const unknown = describeJoinCheckError(new Error('boom'), { online: true });
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(unknown.retryable, true);
+  assert.equal(unknown.fallbackLocal, true);
+  assert.equal(unknown.message.includes('boom'), false);
+});
+
+test('describeJoinApprovalStatus covers pending, approved, rejected, expired, and revoked states', () => {
+  assert.equal(isJoinApprovalResult({ status: 'pending' }), true);
+  for (const status of ['pending', 'approved', 'rejected', 'expired', 'revoked'] as const) {
+    assert.equal(isJoinApprovalResult({ status, message: 'note' }), true, status);
+  }
+  for (const bad of [null, {}, { status: 'other' }, { status: 1 }, { status: 'pending', message: 3 }]) {
+    assert.equal(isJoinApprovalResult(bad), false, JSON.stringify(bad));
+  }
+
+  const pending = describeJoinApprovalStatus('pending', { did: BOB, authority: ALICE });
+  assert.equal(pending.tone, 'warn');
+  assert.equal(pending.canRefresh, true);
+  assert.match(pending.badge, /waiting/i);
+  assert.ok(pending.detail.includes(BOB));
+  assert.match(pending.detail, /refresh/i);
+
+  const approved = describeJoinApprovalStatus('approved');
+  assert.equal(approved.tone, 'ok');
+  assert.equal(approved.canRefresh, false);
+  assert.match(approved.detail, /merge/i);
+
+  const rejected = describeJoinApprovalStatus('rejected', { authority: ALICE });
+  assert.equal(rejected.tone, 'error');
+  assert.equal(rejected.canRefresh, true);
+  assert.ok(rejected.detail.includes(ALICE));
+
+  const expired = describeJoinApprovalStatus('expired');
+  assert.equal(expired.tone, 'error');
+  assert.equal(expired.canRefresh, false);
+  assert.match(expired.detail, /fresh invite/i);
+  assert.match(expired.detail, /local-only/i);
+
+  const revoked = describeJoinApprovalStatus('revoked');
+  assert.equal(revoked.tone, 'error');
+  assert.equal(revoked.canRefresh, true);
+  assert.match(revoked.detail, /local pantry/i);
+});
+
+test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows DID/approval states', () => {
+  const source = readFileSync(
+    new URL('../src/components/JoinSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /export let authService: AuthSessionService \| null = null/);
+  assert.match(source, /export let spaceService: SpaceService \| null = null/);
+  assert.match(source, /export let checkApproval: JoinApprovalCheck \| null = null/);
+  assert.match(source, /export let inviteHref: string \| null = null/);
+  assert.match(source, /export let online: boolean \| null = null/);
+  assert.match(source, /export let onClose: \(\(\) => void\) \| null = null/);
+  assert.match(source, /parseInviteLocation/);
+  assert.match(source, /window\.location\.href/);
+  assert.doesNotMatch(source, /history\.(pushState|replaceState)/, 'never rewrites unrelated URL state');
+  assert.match(source, /authService\.initialize\(\)/);
+  assert.match(source, /authService\.signIn\(value\)/);
+  assert.match(source, /authService!\.fetch\(path, init\)/);
+  assert.match(source, /PENDING_INVITE_SESSION_KEY/);
+  assert.match(source, /encodeInviteToken\(current\.spaceUri\)/);
+  assert.match(source, /decodeInviteToken\(token\)/);
+  assert.match(source, /listWriters\(checkAgent, currentInvite\.spaceUri\)/);
+  assert.match(source, /isJoinApprovalResult/);
+  assert.match(source, /formatJoinShareBackText\(invite, sessionDid\)/);
+  assert.match(source, /describeAppContainer/);
+  assert.match(source, /container\.sessionNote/);
+  assert.match(source, /describeJoinSignInError/);
+  assert.match(source, /describeJoinCheckError/);
+  assert.match(source, /describeJoinApprovalStatus/);
+  assert.match(source, /Local-only fallback/);
+  assert.match(source, /Keep using local-only pantry/);
+  assert.match(source, /Copy DID/);
+  assert.match(source, /Copy share message/);
+  assert.match(source, /Share/);
+  assert.match(source, /Refresh approval/);
+  assert.match(source, /Use a different invite/);
+  assert.match(source, /Open invite/);
+  assert.match(source, /join-member-did/);
+  assert.match(source, /navigator\.clipboard\.writeText/);
+  assert.match(source, /typeof navigator\.share === 'function'/);
+  assert.match(source, /approvalStatus === 'approved'/);
+  assert.match(source, /approvalStatus === 'rejected' \|\| approvalStatus === 'expired' \|\| approvalStatus === 'revoked'/);
+  assert.match(source, /role="alert"/);
+  assert.match(source, /role="status"/);
+  assert.match(source, /aria-live="polite"/);
+  assert.match(source, /id="join-member-did"/);
+  assert.match(source, /readonly/);
+  assert.doesNotMatch(source, /border:\s*1px/, 'borderless design: no fingernail borders');
+  assert.doesNotMatch(source, /qrcode|QRCode|html5-qrcode|qr-code/i, 'no QR dependency');
+  assert.match(source, /appearance: none/);
+  assert.match(source, /min-height: 48px/);
+  assert.match(source, /\.flow-close \{[\s\S]*?width: 44px;[\s\S]*?height: 44px;/);
+  assert.match(source, /\.text-btn \{[\s\S]*?min-height: 44px;/);
+  const style = source.match(/<style[^>]*>([\s\S]*?)<\/style>/)?.[1] ?? '';
+  const effectivePx = effectiveInputFontSizePx(style, 'text-input');
+  assert.ok(
+    effectivePx !== null && effectivePx >= 16,
+    `.text-input effective font-size must be >= 16px (1rem), got ${effectivePx}px`
+  );
+});
+
+test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectable props', () => {
+  const section = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  const settings = readFileSync(
+    new URL('../src/components/SettingsSheet.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(section, /import JoinSpaceFlow/);
+  assert.match(section, /export let authService: AuthSessionService \| null = null/);
+  assert.match(section, /export let joinOpen = false/);
+  assert.match(section, /export let joinInviteHref: string \| null = null/);
+  assert.match(section, /export let joinCheckApproval: JoinApprovalCheck \| null = null/);
+  assert.match(section, /export let onJoinApproved: \(\(context: JoinApprovalContext\) => void \| Promise<void>\) \| null = null/);
+  assert.match(section, /canJoin = Boolean\(authService \|\| joinInviteHref\)/);
+  assert.match(section, /joinLabel = joinOpen \? 'Hide household join' : 'Join a household Space'/);
+  assert.match(section, /disabled=\{!canJoin\}/);
+  assert.match(section, /aria-controls=\{canJoin && joinOpen \? 'household-join-flow' : undefined\}/);
+  assert.match(section, /id=\{joinOpen \? 'household-join-flow' : 'household-join-flow'\}|id="household-join-flow"/);
+  assert.match(section, /<JoinSpaceFlow/);
+  assert.match(section, /checkApproval=\{joinCheckApproval\}/);
+  assert.match(section, /onApproved=\{onJoinApproved\}/);
+  assert.match(section, /onClose=\{\(\) => \(joinOpen = false\)\}/);
+  assert.match(section, /Joining a household Space isn’t connected on this device yet/);
+  assert.match(section, /joinInviteHref && joinInviteHref !== lastJoinInviteHref[\s\S]*?joinOpen = true/);
+  assert.match(section, /\.join-btn \{ min-height: 48px; width: 100%; \}/);
+  assert.match(settings, /import type \{ AuthSessionService \}/);
+  assert.match(settings, /import type \{ JoinApprovalCheck, JoinApprovalContext \}/);
+  assert.match(settings, /export let authService: AuthSessionService \| null = null/);
+  assert.match(settings, /export let joinOpen = false/);
+  assert.match(settings, /export let joinInviteHref: string \| null = null/);
+  assert.match(settings, /export let joinCheckApproval: JoinApprovalCheck \| null = null/);
+  assert.match(settings, /export let onJoinApproved: \(\(context: JoinApprovalContext\) => void \| Promise<void>\) \| null = null/);
+  assert.match(settings, /\{authService\}[\s\S]*?bind:joinOpen[\s\S]*?\{joinInviteHref\}[\s\S]*?\{joinCheckApproval\}[\s\S]*?\{onJoinApproved\}/);
 });
