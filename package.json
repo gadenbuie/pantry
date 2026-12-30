@@ -9,6 +9,7 @@
     "lan": "node scripts/prepare-lan.mjs && vite build --mode production && vite preview --mode personal",
     "lan:certs": "node scripts/lan-cert.mjs",
     "build": "vite build",
+    "republish-lexicons": "node scripts/republish-lexicons.mjs",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "node --test tests/*.test.ts"

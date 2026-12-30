@@ -182,7 +182,17 @@ The site must load at the origin root with working hashed `/assets/...` files, a
 
 ### 5. Publish the Pantry Lexicons and `_lexicon` DNS TXT
 
-The publisher script validates the four schemas under `lexicons/` and writes each as a `com.atproto.lexicon.schema` record with the NSID as the record key in the authority account's own PDS repository. It defaults to a **dry run** and needs no credentials:
+The publisher validates the four schemas under `lexicons/` and writes each as a `com.atproto.lexicon.schema` record with the NSID as the record key in the authority account's own PDS repository. It defaults to a **dry run** and needs no credentials.
+
+For routine republishing, use the friendly operator helper with the Pantry authority defaults built in (dry run by default, step-by-step progress, and a hidden app-password prompt for publishing):
+
+```bash
+npm run republish-lexicons -- --help   # help page with defaults and safety notes
+npm run republish-lexicons             # safe dry run; no password or network
+npm run republish-lexicons -- --publish  # live publish; prompts for an app password
+```
+
+The lower-level script is available when overriding the account/PDS with environment variables:
 
 ```bash
 node scripts/publish-lexicons.mjs --help
