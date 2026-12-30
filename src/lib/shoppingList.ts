@@ -1,6 +1,10 @@
 import { stockStatus } from './pantry.ts';
 import { localShoppingRepository } from './repository/localShoppingRepository.ts';
-import type { RepositoryResult } from './repository/pantryRepository.ts';
+import {
+  activeRepository,
+  type ActivePantryRepository
+} from './repository/activeRepository.ts';
+import type { Awaitable, RepositoryResult } from './repository/pantryRepository.ts';
 import type { SyncShoppingRepository } from './repository/shoppingRepository.ts';
 import type { PantryItem } from './types.ts';
 
@@ -55,3 +59,40 @@ export function createShoppingFacade(repository: SyncShoppingRepository) {
 export type ShoppingListFacade = ReturnType<typeof createShoppingFacade>;
 
 export const shoppingList = createShoppingFacade(localShoppingRepository);
+
+/**
+ * Active-mode shopping facade used by the app UI. Local mode resolves from the
+ * localStorage adapter; shared mode writes explicit pick records through the
+ * active shared repository and updates from its folded view.
+ */
+export function createActiveShoppingFacade(repository: ActivePantryRepository) {
+  async function unwrap(result: Awaitable<RepositoryResult<string[]>>): Promise<string[]> {
+    const settled = await result;
+    if (!settled.ok) throw new Error(settled.error.message);
+    return settled.value;
+  }
+
+  return {
+    subscribe: repository.subscribeShopping,
+
+    async toggle(id: string): Promise<void> {
+      await unwrap(repository.toggleShopping(id));
+    },
+
+    async remove(id: string): Promise<void> {
+      await unwrap(repository.removeShopping(id));
+    },
+
+    async clear(): Promise<void> {
+      await unwrap(repository.clearShopping());
+    },
+
+    async has(id: string): Promise<boolean> {
+      return await repository.hasShopping(id);
+    }
+  };
+}
+
+export type ActiveShoppingFacade = ReturnType<typeof createActiveShoppingFacade>;
+
+export const activeShoppingList = createActiveShoppingFacade(activeRepository);

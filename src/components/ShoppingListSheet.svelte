@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { pantry } from '../lib/store';
-  import { shoppingList, selectedShoppingItems } from '../lib/shoppingList';
+  import { activePantry } from '../lib/store';
+  import { activeShoppingList, selectedShoppingItems } from '../lib/shoppingList';
   import { shoppingListText, stockStatus } from '../lib/pantry';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -10,7 +10,7 @@
   export let onScanAdd: () => void;
   export let onPickItems: () => void = () => {};
 
-  $: selected = selectedShoppingItems($pantry.items, $shoppingList);
+  $: selected = selectedShoppingItems($activePantry.items, $activeShoppingList);
 
   async function copyList() {
     try {
@@ -33,9 +33,13 @@
     await copyList();
   }
 
-  function clearPicks() {
-    shoppingList.clear();
-    toasts.push({ text: 'Shopping list cleared' }, 2000);
+  async function clearPicks() {
+    try {
+      await activeShoppingList.clear();
+      toasts.push({ text: 'Shopping list cleared' }, 2000);
+    } catch {
+      toasts.push({ text: 'Could not clear the shopping list' }, 2400);
+    }
   }
 </script>
 
@@ -65,7 +69,7 @@
             {#if item.brand || item.size}<span>{[item.brand, item.size].filter(Boolean).join(' · ')}</span>{/if}
           </div>
           <span class="stock-note {status}">{status === 'out' ? 'Out' : status === 'low' ? `${item.quantity} left` : `${item.quantity} in stock`}</span>
-          <button type="button" class="remove-btn" aria-label="Remove {item.name} from shopping list" on:click={() => shoppingList.remove(item.id)}>
+          <button type="button" class="remove-btn" aria-label="Remove {item.name} from shopping list" on:click={() => void activeShoppingList.remove(item.id)}>
             <Icon name="close" size={17} />
           </button>
         </li>

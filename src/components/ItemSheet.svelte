@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { formatQuantity, formatRelativeTime, statusLabel, stockStatus, usageForItem } from '../lib/pantry';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -18,9 +18,9 @@
   let threshold = 1;
   let editReady = false;
 
-  $: item = $pantry.items.find((entry) => entry.id === itemId);
-  $: history = $pantry.movements.filter((entry) => entry.itemId === itemId).slice(0, 8);
-  $: stats = item ? usageForItem(item, $pantry.movements) : null;
+  $: item = $activePantry.items.find((entry) => entry.id === itemId);
+  $: history = $activePantry.movements.filter((entry) => entry.itemId === itemId).slice(0, 8);
+  $: stats = item ? usageForItem(item, $activePantry.movements) : null;
   $: status = item ? stockStatus(item) : 'ok';
   $: if (item && !editReady) {
     editReady = true;
@@ -31,40 +31,52 @@
     threshold = item.lowThreshold;
   }
 
-  function adjust(delta: number) {
+  async function adjust(delta: number) {
     if (!item) return;
-    const movement = pantry.adjustItem(item.id, delta, 'manual');
-    if (movement) {
-      toasts.push(
-        {
-          text: `${delta > 0 ? 'Added' : 'Used'} ${Math.abs(delta)} · ${item.name}`,
-          detail: `${movement.quantityAfter} now in pantry`,
-          undoMovementId: movement.id
-        },
-        3000
-      );
+    try {
+      const movement = await activePantry.adjustItem(item.id, delta, 'manual');
+      if (movement) {
+        toasts.push(
+          {
+            text: `${delta > 0 ? 'Added' : 'Used'} ${Math.abs(delta)} · ${item.name}`,
+            detail: `${movement.quantityAfter} now in pantry`,
+            undoMovementId: movement.id
+          },
+          3000
+        );
+      }
+    } catch {
+      toasts.push({ text: 'Could not update that item' }, 2600);
     }
   }
 
-  function saveEdits() {
+  async function saveEdits() {
     if (!item || !name.trim()) return;
     const duplicate = barcode.trim()
-      ? $pantry.items.find((entry) => entry.id !== item.id && entry.barcode === barcode.trim())
+      ? $activePantry.items.find((entry) => entry.id !== item.id && entry.barcode === barcode.trim())
       : undefined;
     if (duplicate) {
       toasts.push({ text: `That barcode is already linked to ${duplicate.name}` });
       return;
     }
-    pantry.updateItem(item.id, { name, brand, size, barcode, lowThreshold: threshold });
-    editing = false;
-    toasts.push({ text: 'Item updated' }, 2200);
+    try {
+      await activePantry.updateItem(item.id, { name, brand, size, barcode, lowThreshold: threshold });
+      editing = false;
+      toasts.push({ text: 'Item updated' }, 2200);
+    } catch {
+      toasts.push({ text: 'Could not update that item' }, 2600);
+    }
   }
 
-  function removeItem() {
+  async function removeItem() {
     if (!item) return;
-    pantry.deleteItem(item.id);
-    toasts.push({ text: `Removed ${item.name} from pantry` }, 2600);
-    onClose();
+    try {
+      await activePantry.deleteItem(item.id);
+      toasts.push({ text: `Removed ${item.name} from pantry` }, 2600);
+      onClose();
+    } catch {
+      toasts.push({ text: 'Could not remove that item' }, 2600);
+    }
   }
 </script>
 
@@ -80,11 +92,11 @@
     </div>
 
     <div class="quick-adjust-grid">
-      <button type="button" class="use-quick" disabled={item.quantity === 0} on:click={() => adjust(-1)}>
+      <button type="button" class="use-quick" disabled={item.quantity === 0} on:click={() => void adjust(-1)}>
         <Icon name="minus" size={20} />
         <span>Use 1</span>
       </button>
-      <button type="button" class="add-quick" on:click={() => adjust(1)}>
+      <button type="button" class="add-quick" on:click={() => void adjust(1)}>
         <Icon name="plus" size={20} />
         <span>Add 1</span>
       </button>
@@ -133,7 +145,7 @@
           <label class="field"><span>Barcode</span><input type="text" inputmode="numeric" bind:value={barcode} /></label>
           <label class="field"><span>Low-stock alert at</span><input type="number" inputmode="numeric" min="0" max="999" bind:value={threshold} /></label>
         </div>
-        <button type="button" class="primary-btn full" on:click={saveEdits}>Save changes</button>
+        <button type="button" class="primary-btn full" on:click={() => void saveEdits()}>Save changes</button>
       </div>
     {/if}
 
@@ -151,7 +163,7 @@
                 <span>{formatRelativeTime(entry.timestamp)} · {entry.quantityAfter} left</span>
               </div>
               {#if !entry.undone && !entry.undoOf}
-                <button type="button" class="undo-btn" on:click={() => pantry.undoMovement(entry.id)}>Undo</button>
+                <button type="button" class="undo-btn" on:click={() => void activePantry.undoMovement(entry.id)}>Undo</button>
               {/if}
             </li>
           {/each}
@@ -165,7 +177,7 @@
           <span>Remove from pantry? History is kept.</span>
           <div>
             <button type="button" class="secondary-btn small" on:click={() => (confirmDelete = false)}>Cancel</button>
-            <button type="button" class="danger-btn small" on:click={removeItem}>Remove</button>
+            <button type="button" class="danger-btn small" on:click={() => void removeItem()}>Remove</button>
           </div>
         </div>
       {:else}

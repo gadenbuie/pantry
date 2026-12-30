@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { formatQuantity, formatRelativeTime, stockStatus } from '../lib/pantry';
   import type { PantryItem, Movement } from '../lib/types';
   import Icon from '../components/Icon.svelte';
@@ -13,11 +13,11 @@
   type UsageRow = { item: PantryItem; last7: number; last28: number; weekly: number };
 
   $: now = Date.now();
-  $: rows = $pantry.items
+  $: rows = $activePantry.items
     .map((item): UsageRow => {
       let last7 = 0;
       let last28 = 0;
-      for (const m of $pantry.movements) {
+      for (const m of $activePantry.movements) {
         if (m.itemId !== item.id || m.undone || m.undoOf || m.delta >= 0) continue;
         const age = now - m.timestamp;
         if (age <= 7 * 86_400_000) last7 += -m.delta;
@@ -33,7 +33,7 @@
   $: maxWeekly = Math.max(1, ...rows.map((row) => row.weekly));
 
   type Group = { label: string; items: Movement[] };
-  $: groups = groupMovements($pantry.movements.slice(0, 80));
+  $: groups = groupMovements($activePantry.movements.slice(0, 80));
 
   function groupMovements(movements: Movement[]): Group[] {
     const map = new Map<string, Movement[]>();
@@ -71,7 +71,7 @@
     </div>
   </header>
 
-  {#if $pantry.items.length === 0}
+  {#if $activePantry.items.length === 0}
     <div class="card insight-empty">
       <Icon name="chart" size={32} />
       <h2>No usage to measure yet</h2>
@@ -81,7 +81,7 @@
   {:else}
     <section class="stats-grid">
       <div class="stat-card"><span>Used in 7 days</span><strong>{totalUsed7}</strong><small>all tracked items</small></div>
-      <div class="stat-card"><span>Need restocking</span><strong>{ $pantry.items.filter((item) => stockStatus(item) !== 'ok').length }</strong><small>out or running low</small></div>
+      <div class="stat-card"><span>Need restocking</span><strong>{ $activePantry.items.filter((item) => stockStatus(item) !== 'ok').length }</strong><small>out or running low</small></div>
     </section>
 
     <section class="card pace-card">
@@ -145,7 +145,7 @@
                     <span>{entry.undone ? 'Undone' : entry.delta > 0 ? 'Added' : entry.source === 'undo' ? 'Undone adjustment' : 'Used'} · {entry.quantityAfter} left · {clockTime(entry.timestamp)}</span>
                   </div>
                   {#if !entry.undone && !entry.undoOf}
-                    <button type="button" class="row-undo" aria-label="Undo change to {entry.itemName}" on:click={() => pantry.undoMovement(entry.id)}>
+                    <button type="button" class="row-undo" aria-label="Undo change to {entry.itemName}" on:click={() => void activePantry.undoMovement(entry.id)}>
                       <Icon name="undo" size={15} />
                     </button>
                   {/if}

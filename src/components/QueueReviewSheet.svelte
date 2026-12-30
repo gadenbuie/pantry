@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { scanQueue } from '../lib/scanQueue';
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
+  import type { ApplyScanQueueResult } from '../lib/repository/pantryRepository';
   import { toasts } from '../lib/toast';
   import type { PantryItem, QueuedScan } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -30,7 +31,7 @@
     confirmRemove = false;
   }
   $: totalUnits = items.reduce((sum, item) => sum + item.count, 0);
-  $: existingCount = items.filter((entry) => findExisting(entry, $pantry.items)).length;
+  $: existingCount = items.filter((entry) => findExisting(entry, $activePantry.items)).length;
   $: newCount = items.length - existingCount;
   $: missingNameIndexes = items
     .map((entry, index) => (entry.name.trim() ? -1 : index))
@@ -90,7 +91,7 @@
     nameError = '';
   }
 
-  function addAll() {
+  async function addAll() {
     if (finishing) return;
     if (missingNameIndexes.length) {
       goToItem(missingNameIndexes[0]);
@@ -99,7 +100,17 @@
       return;
     }
     finishing = true;
-    const result = pantry.applyScanQueue(items, $scanQueue.batchId);
+    let result: ApplyScanQueueResult;
+    try {
+      result = await activePantry.applyScanQueue(items, $scanQueue.batchId);
+    } catch {
+      finishing = false;
+      toasts.push(
+        { text: 'Couldn’t add this batch', detail: 'Your queue was kept untouched so nothing is lost.' },
+        4500
+      );
+      return;
+    }
     if (!result.applied) {
       // Never clear queued work when this call did not commit the batch.
       finishing = false;
@@ -139,7 +150,7 @@
       <button type="button" class="primary-btn full" on:click={onClose}>Done</button>
     </div>
   {:else if step === 'item' && current}
-    {@const existing = findExisting(current, $pantry.items)}
+    {@const existing = findExisting(current, $activePantry.items)}
     <div class="review-progress" aria-label="Review progress">
       <div class="review-progress-copy">
         <strong>Item {currentIndex + 1} of {items.length}</strong>
@@ -325,7 +336,7 @@
         <button type="button" class="secondary-btn back-btn" on:click={() => goToItem(currentIndex)}>
           <Icon name="chevron-left" size={18} /> Edit item {currentIndex + 1}
         </button>
-        <button type="button" class="primary-btn next-btn" disabled={missingNameIndexes.length > 0 || finishing} on:click={addAll}>
+        <button type="button" class="primary-btn next-btn" disabled={missingNameIndexes.length > 0 || finishing} on:click={() => void addAll()}>
           <Icon name="check" size={20} /> Add all {totalUnits}
         </button>
       </div>
