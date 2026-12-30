@@ -73,7 +73,7 @@ Practical guidance:
 
 Shared sync is **opt-in** in **Settings → Household sync** and requires each participating member to have their own AT Protocol account on a PDS (for example a Bluesky account or any compatible PDS provider of the household's choice). Local-only mode stays account-free and works offline. Sign-in, activation, and auth failures (including a launch-time restore failure) fall back to the untouched local pantry; network or sync failures while a Space is active keep the cached shared view, leave queued changes on this device, and show error/retry status until sync recovers.
 
-Shared sync authenticates against the stable public HTTPS origin configured in `src/lib/atproto/config.ts` (`https://pantry.grrrck.xyz/`, mirrored by `public/client-metadata.json`). Local LAN servers (`npm run dev`, `npm run dev:lan`, `npm run lan`) remain local-only: OAuth callback handling and session restore only run on that exact public origin. Publishing the static site, custom domain/DNS, and Pantry Lexicons is a separate operator setup step and is not performed by the local instructions above.
+Shared sync authenticates against the stable public HTTPS origin configured in `src/lib/atproto/config.ts` (`https://pantry.grrrck.xyz/`, mirrored by `public/client-metadata.json`). Local LAN servers (`npm run dev`, `npm run dev:lan`, `npm run lan`) remain local-only: OAuth callback handling and session restore only run on that exact public origin. Publishing the static site, custom domain/DNS, and Pantry Lexicons is a separate operator setup step (see [Publish the PWA and Lexicons (operator-only)](#publish-the-pwa-and-lexicons-operator-only)) and is not performed by the local instructions above.
 
 ### Set up a household
 
@@ -109,6 +109,119 @@ npm test          # node:test suite: pantry logic, scan queue/batch commit, look
 npm run build     # Production build in dist/ (also validates dist/client-metadata.json and PWA precache manifest)
 npm run preview   # HTTP preview on localhost:4173 (testing only; separate origin from npm run lan)
 ```
+
+## Publish the PWA and Lexicons (operator-only)
+
+Publishing is a one-time operator setup. **Every public action requires explicit operator approval and involvement**: enabling GitHub Pages, triggering a deploy, changing Cloudflare DNS/HTTPS, publishing Lexicon records, and running live two-account/device checks are not automated by repo behavior, and nothing in the local instructions above performs them. The values below describe the intended setup; live verification results are recorded only after the operator performs and confirms the steps.
+
+- Public app origin: `https://pantry.grrrck.xyz/` (stable once phones install it, because browser storage is origin-scoped).
+- OAuth metadata URL (`client_id`): `https://pantry.grrrck.xyz/client-metadata.json`; redirect URI is exactly `https://pantry.grrrck.xyz/`.
+- Lexicon authority: `xyz.grrrck.pantry.*` under domain `pantry.grrrck.xyz`; DNS TXT name is `_lexicon.pantry.grrrck.xyz` (exact authority domain, not hierarchical).
+- Pantry Lexicons: `xyz.grrrck.pantry.space`, `xyz.grrrck.pantry.item`, `xyz.grrrck.pantry.movement`, and `xyz.grrrck.pantry.shoppingPick`.
+
+### 1. Build and inspect locally (no public action)
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build
+ls -la dist
+```
+
+`vite.config.ts` builds for the domain root (`base: '/'`), uses the production `pantry-prod-*` profile, copies `public/client-metadata.json` to `dist/client-metadata.json`, and emits root-relative assets, `dist/manifest.webmanifest`, `dist/sw.js`, `dist/precache-assets.json`, and `dist/.nojekyll`. The production build excludes `.lan-certs/` and LAN certificate middleware; `dist/` must contain no `.lan-certs`, `.key`, `.pem`, `.crt`, `.p12`, or `.pfx` files. You can serve `dist/` locally with a plain static server (for example `python3 -m http.server 8000 --directory dist`) to check `/` and `/client-metadata.json` before anything is public.
+
+`.github/workflows/pages.yml` is the prepared deployment workflow. It runs **only** on manual `workflow_dispatch` (no `push` or automatic deploy on merge), builds with `npm ci` and `npm run build`, and deploys `dist/` with GitHub's Pages actions. With a custom Actions workflow, GitHub uses the repository's Pages custom-domain setting; a root `CNAME` file is not required.
+
+### 2. Approve, enable, and deploy GitHub Pages
+
+Do these only after explicit operator approval:
+
+1. Confirm with the operator that no other GitHub Pages site already claims `pantry.grrrck.xyz`, and decide the approved Git ref to publish.
+2. In the Pantry repository on GitHub, open **Settings → Pages**, set **Build and deployment → Source** to **GitHub Actions**, and set **Custom domain** to `pantry.grrrck.xyz`. Save.
+3. In the GitHub **account** Pages settings, verify the apex domain `grrrck.xyz` so immediate subdomains such as `pantry.grrrck.xyz` are protected from takeover. Add the GitHub-generated TXT record `_github-pages-challenge-<github-username>.grrrck.xyz` with the exact value GitHub displays, and retain it permanently.
+4. The operator manually triggers **Actions → Deploy GitHub Pages → Run workflow** on the approved ref (or explicitly authorizes the agent to trigger it). The workflow is not triggered by merging.
+5. After DNS and certificate provisioning complete, return to **Settings → Pages** and enable **Enforce HTTPS**.
+
+### 3. Configure Cloudflare DNS, verification, and HTTPS
+
+In Cloudflare DNS for `grrrck.xyz` (operator action):
+
+- Add an explicit **CNAME** record: `pantry.grrrck.xyz → <github-username>.github.io`. Do not point it at the repository name or `*.pages.github.io`; prefer this explicit record even if a wildcard `*.grrrck.xyz` record already points at GitHub Pages, because wildcard DNS increases domain-takeover risk.
+- Keep the record **DNS only** (gray cloud) initially while GitHub verifies the domain and provisions its certificate; optionally enable Cloudflare proxying only if/when compatible with GitHub Pages.
+- Retain the TXT record `_github-pages-challenge-<github-username>.grrrck.xyz` from the GitHub account Pages verification step (the exact name and value are GitHub-generated). It does not conflict with the separate `_lexicon.pantry.grrrck.xyz` TXT record.
+- GitHub certificate issuance can take up to an hour or occasionally longer. Wait for the certificate to be ready, then enable **Enforce HTTPS** in GitHub Pages settings.
+
+Verify DNS and HTTPS (operator or authorized check):
+
+```bash
+dig +short CNAME pantry.grrrck.xyz
+# expected: <github-username>.github.io.
+
+dig +short TXT _github-pages-challenge-<github-username>.grrrck.xyz
+# expected: the GitHub-provided verification value
+
+curl -I https://pantry.grrrck.xyz/
+# expected: valid HTTPS certificate and response; plain HTTP redirects to HTTPS once Enforce HTTPS is on
+```
+
+### 4. Verify the published origin
+
+After the approved deploy and HTTPS setup:
+
+```bash
+curl -fsS https://pantry.grrrck.xyz/ | head
+curl -fsS https://pantry.grrrck.xyz/client-metadata.json
+curl -fsSI https://pantry.grrrck.xyz/manifest.webmanifest
+curl -fsSI https://pantry.grrrck.xyz/sw.js
+curl -fsSI https://pantry.grrrck.xyz/precache-assets.json
+diff -u public/client-metadata.json <(curl -fsS https://pantry.grrrck.xyz/client-metadata.json)
+```
+
+The site must load at the origin root with working hashed `/assets/...` files, a root-scoped manifest and service worker, `client-metadata.json` matching `public/client-metadata.json` and served as JSON at `https://pantry.grrrck.xyz/client-metadata.json`, and no LAN certificate link or artifact. Lexicon schemas are never fetched over HTTPS from the Pages site; resolution goes DNS → DID → PDS repository.
+
+### 5. Publish the Pantry Lexicons and `_lexicon` DNS TXT
+
+The publisher script validates the four schemas under `lexicons/` and writes each as a `com.atproto.lexicon.schema` record with the NSID as the record key in the authority account's own PDS repository. It defaults to a **dry run** and needs no credentials:
+
+```bash
+node scripts/publish-lexicons.mjs --help
+node scripts/publish-lexicons.mjs --dry-run --did <publisher-did>
+```
+
+The dry run makes no network request and prints all four NSIDs plus:
+
+```text
+Name:  _lexicon.pantry.grrrck.xyz
+Type:  TXT
+Value: did=<publisher-did>
+```
+
+With explicit operator authorization, sign in to the operator-chosen PDS as the authority account and run the live publish using operator-provided credentials in the environment (use an app password; never commit, paste into docs, or print secrets):
+
+```bash
+export PANTRY_PUBLISH_PDS_URL=https://bsky.social   # or the chosen PDS origin
+export PANTRY_PUBLISH_IDENTIFIER=<authority-handle-or-did>
+read -rs PANTRY_PUBLISH_PASSWORD                    # enter the app password without echo
+export PANTRY_PUBLISH_PASSWORD
+node scripts/publish-lexicons.mjs --publish --did <expected-authority-did>
+unset PANTRY_PUBLISH_PASSWORD
+```
+
+The script refuses `--publish` without the environment credentials, aborts before writing if the signed-in DID does not match `--did`/`PANTRY_LEXICON_DID`, and never logs passwords or tokens. Re-running is idempotent (it updates the same four record keys), but published Lexicon identifiers are public and effectively permanent: make only compatible changes, or use new NSIDs for breaking changes. Published schemas are public records; household pantry Space records remain non-public.
+
+In Cloudflare DNS, add or retain the TXT record pointing the authority domain at that account DID, then verify resolution from NSID → `_lexicon.pantry.grrrck.xyz` TXT → DID → PDS `com.atproto.lexicon.schema` record for all four NSIDs:
+
+```bash
+dig +short TXT _lexicon.pantry.grrrck.xyz
+# expected: "did=<publisher-did>"
+```
+
+A resolving service looks up the exact `_lexicon.pantry.grrrck.xyz` record, resolves the DID document to the PDS endpoint, and fetches `at://<did>/com.atproto.lexicon.schema/<nsid>` (for example via atproto Lexicon resolution tooling or the PDS `com.atproto.repo.getRecord` XRPC). The Space type lexicon and record lexicons must resolve before OAuth `space:` scopes for them are accepted; otherwise a PDS can reject sign-in with `invalid_scope`.
+
+### 6. Complete live verification
+
+After the app, HTTPS, and Lexicons are live, perform real-account and installed-iPhone-PWA verification on `https://pantry.grrrck.xyz/` with at least two atproto accounts/PDSes, record the observed URLs/DNS/device results, and confirm no secrets or certificates are committed. Unit tests use fake backends and never make live network, PDS, OAuth, or DNS calls; real behavior is verified by the operator.
 
 ## Main workflows
 
