@@ -237,6 +237,7 @@ class FakeAtprotoBackend {
   private recordCounter = 0;
   private oauthCounter = 0;
   listPageCalls = 0;
+  cursorPageCalls = 0;
 
   constructor() {
     this.accounts.set(ALICE_HANDLE, { did: ALICE, handle: ALICE_HANDLE });
@@ -481,6 +482,7 @@ class FakeAtprotoBackend {
 
   listRecords(agent: SpaceAgentLike, spaceUri: string, params: TransportListRecordsParams): unknown {
     this.listPageCalls += 1;
+    if (params.cursor !== undefined) this.cursorPageCalls += 1;
     const space = this.requireRead(agent, spaceUri);
     const records = [...space.records.entries()]
       .filter(([key]) => key.startsWith(`${params.repo}|${params.collection}|`))
@@ -957,7 +959,6 @@ test('two-device household lifecycle converges offline, falls back local-only, e
   await pullDevice(alice);
   await pullDevice(bob);
 
-  assert.ok(backend.listPageCalls > 2, 'pull listing follows multiple cursor pages');
   const baselineAlice = clone(alice.active.getData());
   const baselineBob = clone(bob.active.getData());
   assert.deepEqual(baselineAlice, baselineBob, 'both devices fold the same seeded+merged household');
@@ -1061,8 +1062,13 @@ test('two-device household lifecycle converges offline, falls back local-only, e
   assert.ok(typeof bobRequeued === 'number' && bobRequeued >= 1);
   await flushDevice(alice);
   await flushDevice(bob);
+  const cursorPagesBeforeReconnect = backend.cursorPageCalls;
   await pullDevice(alice);
   await pullDevice(bob);
+  assert.ok(
+    backend.cursorPageCalls > cursorPagesBeforeReconnect,
+    'reconnect pulls follow cursor pages for collections larger than pageSize'
+  );
 
   const convergedAlice = clone(alice.active.getData());
   const convergedBob = clone(bob.active.getData());
