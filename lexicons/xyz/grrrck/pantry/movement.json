@@ -1,0 +1,56 @@
+{
+  "lexicon": 1,
+  "id": "xyz.grrrck.pantry.movement",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Append-only per-author stock change. Quantity is derived by folding movements for an item and never edited in place.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["itemKey", "itemName", "delta", "timestamp", "source"],
+        "properties": {
+          "itemKey": {
+            "type": "string",
+            "description": "Stable logical item key shared by household members."
+          },
+          "itemName": {
+            "type": "string",
+            "description": "Item name snapshot at the time of the change."
+          },
+          "delta": {
+            "type": "integer",
+            "description": "Requested stock change; the fold clamps the derived quantity at 0 and 9999."
+          },
+          "timestamp": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Device timestamp in milliseconds used for deterministic movement ordering."
+          },
+          "source": {
+            "type": "string",
+            "knownValues": ["scan", "manual", "undo"],
+            "description": "How the change originated."
+          },
+          "batchId": {
+            "type": "string",
+            "description": "Shared by every movement committed from one Put away review batch."
+          },
+          "undoOf": {
+            "type": "object",
+            "description": "Movement this record reverses; undo cancels the referenced movement's effective effect.",
+            "required": ["authorDid", "recordKey"],
+            "properties": {
+              "authorDid": {
+                "type": "string"
+              },
+              "recordKey": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
