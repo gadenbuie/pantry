@@ -649,6 +649,51 @@ test('cancel on sign-out aborts the in-flight request and leaves entries queued'
   assert.equal(await harness.store.get(cachedKey), 'local-data');
 });
 
+test('flush called after cancel waits for the canceled drain and starts a new drain', async () => {
+  const harness = createHarness({ baseDelayMs: 100, maxDelayMs: 400 });
+  const [first, second, third] = await enqueueAll(harness.outbox, harness.now);
+  const started = deferred();
+  let handlerCalls = 0;
+  harness.transport.handler = async (call) => {
+    handlerCalls += 1;
+    if (handlerCalls > 1) return;
+    const signal = call.input.signal;
+    assert.ok(signal, 'transport calls receive an abort signal');
+    started.resolve();
+    await new Promise<never>((_resolve, reject) => {
+      if (signal!.aborted) {
+        reject(new DOMException('aborted', 'AbortError'));
+        return;
+      }
+      signal!.addEventListener(
+        'abort',
+        () => reject(new DOMException('aborted', 'AbortError')),
+        { once: true }
+      );
+    });
+  };
+
+  const canceledFlush = harness.flusher.flush();
+  await started.promise;
+  harness.auth.activeDid = null;
+  harness.flusher.cancel();
+  // Sign back in and trigger a new flush immediately, before the canceled
+  // drain has finished settling.
+  harness.auth.activeDid = ALICE_DID;
+  const freshFlush = harness.flusher.flush();
+
+  assert.deepEqual(await canceledFlush, { acked: 0, failed: 1, stopped: 'canceled' });
+  assert.deepEqual(await freshFlush, { acked: 2, failed: 0, stopped: null });
+  assert.equal(handlerCalls, 3, 'a fresh drain runs the remaining ready entries');
+  assert.equal(harness.transport.calls.length, 3);
+  const storedFirst = await harness.outbox.get(SCOPE, first!.id);
+  assert.ok(storedFirst, 'canceled entry stays queued for retry');
+  assert.equal(storedFirst.status, 'failed');
+  assert.equal(storedFirst.attempts, 1);
+  assert.equal(await harness.outbox.get(SCOPE, second!.id), undefined);
+  assert.equal(await harness.outbox.get(SCOPE, third!.id), undefined);
+});
+
 test('cancel during agent resolution stops before marking the entry in flight or sending', async () => {
   const entered = deferred();
   const release = deferred();
