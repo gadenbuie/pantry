@@ -387,6 +387,8 @@ export interface AppSyncRepository {
   subscribeStatus(listener: (status: AppSyncRepositoryStatus) => void): () => void;
   getSharedScope(): SyncScope | null;
   refresh(): unknown | Promise<unknown>;
+  /** Recompute pending outbox count from the shared outbox and publish status. */
+  refreshPendingOutboxCount(): unknown | Promise<unknown>;
 }
 
 export interface AppSyncRuntimeContext {
@@ -611,7 +613,18 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
     const flush = async (reason: TriggerReason): Promise<void> => {
       if (token !== generation || !runtime) return;
       cycleHadError = false;
-      await runtime.flush(reason);
+      try {
+        await runtime.flush(reason);
+      } finally {
+        if (token === generation && !disposed) {
+          try {
+            await repository.refreshPendingOutboxCount();
+          } catch {
+            // A status refresh failure must not turn a completed flush into an error.
+          }
+          if (token === generation && !disposed) emit();
+        }
+      }
     };
     const requeueRecoverable = nextRuntime.requeueRecoverable
       ? async (): Promise<void> => {

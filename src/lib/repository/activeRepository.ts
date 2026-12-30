@@ -134,6 +134,8 @@ export interface ActivePantryRepository {
   disconnect(options?: { clearSpace?: boolean }): Promise<ActiveRepositoryStatus>;
   signOut(action?: (() => void | Promise<void>) | null): Promise<void>;
   refresh(): Promise<void>;
+  /** Recompute the pending outbox count for the active shared scope and publish status. */
+  refreshPendingOutboxCount(): Promise<void>;
   load(): Promise<PantryData>;
   toggleShopping(id: string): Promise<RepositoryResult<string[]>>;
   removeShopping(id: string): Promise<RepositoryResult<string[]>>;
@@ -734,6 +736,11 @@ export function createActiveRepository(
     shoppingStore.set(localShopping.load());
   }
 
+  async function refreshPendingOutboxCount(): Promise<void> {
+    if (active.kind !== 'shared') return;
+    await updatePendingOutboxCount(activeToken, active.scope);
+  }
+
   async function load(): Promise<PantryData> {
     await refresh();
     return get(dataStore);
@@ -954,6 +961,7 @@ export function createActiveRepository(
     disconnect,
     signOut,
     refresh,
+    refreshPendingOutboxCount,
     load,
 
     get seedService(): SeedChoiceService {

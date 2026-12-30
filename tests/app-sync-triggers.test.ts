@@ -187,6 +187,7 @@ function fakeRepository(initial: AppSyncRepositoryStatus, scope: SyncScope | nul
     async refresh() {
       refreshCalls += 1;
     },
+    async refreshPendingOutboxCount() {},
     get refreshCalls() {
       return refreshCalls;
     },
@@ -931,6 +932,97 @@ test('active repository exposes the shared store only in shared mode for the syn
     assert.equal(active.getSharedStore(), active.getSharedStore());
     await active.disconnect();
     assert.equal(active.getSharedStore(), null);
+  } finally {
+    active.dispose();
+    env.restore();
+  }
+});
+
+test('successful flush acks outbox entries and refreshes pending count even when pull changes nothing', async () => {
+  const env = installFakeLocalStorage();
+  const store = new InMemoryKeyValueStore();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store,
+    storage: env.localStorage,
+    now: () => NOW,
+    random: fixedRandom(5),
+    setSharedBatchDetector: null
+  });
+  const outbox = new Outbox({ store, now: () => NOW, random: fixedRandom(5) });
+  const win = new FakeWindow();
+  try {
+    await outbox.enqueue(SCOPE_A, {
+      operation: 'put',
+      collection: PANTRY_RECORD_COLLECTIONS.item,
+      recordKey: 'bc-4006381333931',
+      record: {
+        $type: PANTRY_RECORD_COLLECTIONS.item,
+        itemKey: 'bc-4006381333931',
+        name: 'Oats',
+        updatedAt: NOW
+      }
+    });
+    assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+    assert.equal(active.getStatus().pendingOutboxCount, 1);
+
+    const auth = new FakeAuth(ALICE);
+    const transport = new FakeSpaceTransport();
+    let refolds = 0;
+    const triggers = createAppSyncTriggers({
+      repository: active,
+      createRuntime: ({ scope, repository }) =>
+        createSharedSyncRuntime({
+          scope,
+          repository: {
+            refresh: () => {
+              refolds += 1;
+              return repository.refresh();
+            }
+          },
+          store: active.getSharedStore()!,
+          auth,
+          transport,
+          now: () => NOW,
+          random: fixedRandom(5),
+          pull: async () => ({
+            status: 'ok',
+            writers: [],
+            removedWriters: [],
+            fetched: 0,
+            upserted: 0,
+            unchanged: 0,
+            deleted: 0,
+            protected: 0,
+            skipped: [],
+            failures: [],
+            refreshed: false
+          })
+        }),
+      window: win,
+      document: win.document,
+      now: () => NOW
+    });
+    for (let i = 0; i < 200 && triggers.getSnapshot().lastSyncAt === null; i += 1) {
+      await Promise.resolve();
+    }
+
+    assert.ok(
+      transport.calls.includes(
+        `putRecord:${SPACE_A}:${PANTRY_RECORD_COLLECTIONS.item}:bc-4006381333931`
+      ),
+      'flush acked the queued outbox entry through the transport'
+    );
+    assert.deepEqual(await outbox.list(SCOPE_A), [], 'outbox is empty after the successful flush');
+    assert.equal(refolds, 0, 'pull made no remote changes and did not refold');
+    assert.equal(triggers.getSnapshot().lastSyncAt, NOW);
+    assert.equal(triggers.getSnapshot().pendingOutboxCount, 0);
+    assert.equal(triggers.getSnapshot().errorKind, null);
+    assert.equal(active.getStatus().pendingOutboxCount, 0);
+
+    triggers.dispose();
   } finally {
     active.dispose();
     env.restore();
