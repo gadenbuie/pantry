@@ -1,12 +1,30 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
+/** Short git commit for the deployed build (GitHub Actions SHA, else local git). */
+function resolveBuildCommit(): string {
+  const githubSha = process.env.GITHUB_SHA?.trim();
+  if (githubSha) return githubSha.slice(0, 7);
+  try {
+    const localSha = execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    if (localSha) return localSha;
+  } catch {
+    // Non-git builds fall back to a readable placeholder.
+  }
+  return 'dev';
+}
+
 // Emit a list of built chunks (including the lazy ZXing decoder) so the small
 // custom service worker can precache them and scanning works offline on iOS too.
-function offlineAssetManifest(): Plugin {
+function offlineAssetManifest(buildCommit: string): Plugin {
   return {
     name: 'pantry-offline-assets',
     closeBundle() {
@@ -56,7 +74,7 @@ function offlineAssetManifest(): Plugin {
       );
       const swPath = resolve(process.cwd(), 'dist/sw.js');
       try {
-        writeFileSync(swPath, readFileSync(swPath, 'utf8').replaceAll('__BUILD_ID__', Date.now().toString(36)));
+        writeFileSync(swPath, readFileSync(swPath, 'utf8').replaceAll('__BUILD_ID__', buildCommit));
       } catch {
         // Service worker remains optional.
       }
@@ -117,6 +135,7 @@ export default defineConfig(({ mode }) => {
   const lanPersonal = mode === 'personal';
   const lanHttps = lanDev || lanPersonal;
   const dataProfile = lanDev || mode === 'development' ? 'dev' : 'prod';
+  const buildCommit = resolveBuildCommit();
   const certDir = resolve(process.cwd(), '.lan-certs');
   const httpsOptions =
     lanHttps && existsSync(resolve(certDir, 'server.key')) && existsSync(resolve(certDir, 'server.pem'))
@@ -131,9 +150,10 @@ export default defineConfig(({ mode }) => {
     // (https://pantry.grrrck.xyz/), so built asset URLs are root-relative.
     base: '/',
     define: {
-      'import.meta.env.VITE_PANTRY_PROFILE': JSON.stringify(dataProfile)
+      'import.meta.env.VITE_PANTRY_PROFILE': JSON.stringify(dataProfile),
+      __APP_COMMIT__: JSON.stringify(buildCommit)
     },
-    plugins: [svelte(), offlineAssetManifest(), localCaPlugin(lanHttps)],
+    plugins: [svelte(), offlineAssetManifest(buildCommit), localCaPlugin(lanHttps)],
     server: {
       host: lanHttps ? '0.0.0.0' : 'localhost',
       port: 5174,

@@ -2,7 +2,7 @@
   import { activePantry, pantry, sanitizeData } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
   import { activeShoppingList } from '../lib/shoppingList';
-  import { DATA_PROFILE } from '../lib/profile';
+  import { APP_COMMIT, DATA_PROFILE } from '../lib/profile';
   import { describeSettingsCopy } from '../lib/settingsCopy.ts';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -147,6 +147,7 @@
     <dl>
       <div><dt>Stored in</dt><dd>{copy.storedIn}</dd></div>
       <div><dt>Origin</dt><dd>{origin}</dd></div>
+      <div><dt>App commit</dt><dd class="mono">{APP_COMMIT}</dd></div>
       {#if sharedMode && spaceUri}
         <div><dt>Space</dt><dd>{spaceUri}</dd></div>
       {/if}

@@ -60,3 +60,18 @@ test('production build input excludes LAN certificate material', () => {
   assert.equal(existsSync(resolve(REPO_ROOT, 'public/lan-root-ca.crt')), false);
   assert.equal(existsSync(resolve(REPO_ROOT, 'public/.lan-certs')), false);
 });
+
+test('production build identity uses the git commit for Settings and the service worker cache', () => {
+  const config = readFileSync(VITE_CONFIG_FILE, 'utf8');
+  assert.match(config, /process\.env\.GITHUB_SHA/);
+  assert.match(config, /rev-parse', '--short=7', 'HEAD'/);
+  assert.match(config, /__APP_COMMIT__: JSON\.stringify\(buildCommit\)/);
+  assert.match(config, /replaceAll\('__BUILD_ID__', buildCommit\)/);
+
+  const settings = readFileSync(resolve(REPO_ROOT, 'src/components/SettingsSheet.svelte'), 'utf8');
+  assert.match(settings, /import \{ APP_COMMIT, DATA_PROFILE \} from '\.\.\/lib\/profile'/);
+  assert.match(settings, /<dt>App commit<\/dt><dd class="mono">\{APP_COMMIT\}<\/dd>/);
+  const profile = readFileSync(resolve(REPO_ROOT, 'src/lib/profile.ts'), 'utf8');
+  assert.match(profile, /export const APP_COMMIT/);
+  assert.match(profile, /__APP_COMMIT__/);
+});

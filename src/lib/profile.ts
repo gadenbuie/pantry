@@ -1,5 +1,9 @@
 export type DataProfile = 'dev' | 'prod';
 
+/** Short git commit of the deployed build, shown in Settings for update checks. */
+export const APP_COMMIT =
+  typeof __APP_COMMIT__ === 'string' && __APP_COMMIT__.trim() ? __APP_COMMIT__.trim() : 'dev';
+
 const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
 const envProfile = viteEnv?.VITE_PANTRY_PROFILE;
 
