@@ -8,6 +8,11 @@
   import Sheet from './Sheet.svelte';
   import HouseholdSyncSection from './HouseholdSyncSection.svelte';
   import type { HouseholdSyncService, HouseholdSyncSnapshot } from '../lib/sync/status';
+  import type {
+    CreatedSpace,
+    SpaceAgentLike,
+    SpaceService
+  } from '../lib/atproto/space';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
@@ -16,6 +21,14 @@
   export let syncSnapshot: HouseholdSyncSnapshot | null = null;
   export let onConnectSync: (() => void | Promise<void>) | null = null;
   export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
+  // Optional authority Space flow wiring; absent props render the inert placeholder.
+  export let spaceService: SpaceService | null = null;
+  export let spaceAgent: SpaceAgentLike | null = null;
+  export let spaceUri: string | null = null;
+  export let spaceOnline: boolean | null = null;
+  export let inviteBaseUrl: string | null = null;
+  export let onSpaceCreated: ((space: CreatedSpace) => void | Promise<void>) | null = null;
+  export let onMembersChanged: (() => void | Promise<void>) | null = null;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -104,6 +117,13 @@
     snapshot={syncSnapshot}
     onConnect={onConnectSync}
     onRefresh={onRefreshSync}
+    {spaceService}
+    {spaceAgent}
+    {spaceUri}
+    {spaceOnline}
+    {inviteBaseUrl}
+    {onSpaceCreated}
+    {onMembersChanged}
   />
 
   <h3>Backup & restore</h3>

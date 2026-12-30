@@ -9,6 +9,12 @@
     type HouseholdSyncService,
     type HouseholdSyncSnapshot
   } from '../lib/sync/status';
+  import CreateSpaceFlow from './CreateSpaceFlow.svelte';
+  import type {
+    CreatedSpace,
+    SpaceAgentLike,
+    SpaceService
+  } from '../lib/atproto/space';
 
   /**
    * Injectable service/hook boundary. With no service or hooks this section is
@@ -24,12 +30,31 @@
   export let onRefresh: (() => unknown | Promise<unknown>) | null = null;
   /** Injectable clock for deterministic last-sync text; defaults to now. */
   export let now: number | null = null;
+  /**
+   * Optional authority flow wiring (Space lifecycle service + signed-in agent).
+   * Without both the setup trigger stays an inert placeholder and no Space calls happen.
+   */
+  export let spaceService: SpaceService | null = null;
+  export let spaceAgent: SpaceAgentLike | null = null;
+  export let spaceUri: string | null = null;
+  export let spaceOnline: boolean | null = null;
+  export let inviteBaseUrl: string | null = null;
+  export let onSpaceCreated: ((space: CreatedSpace) => void | Promise<void>) | null = null;
+  export let onMembersChanged: (() => void | Promise<void>) | null = null;
+  /** Open state for the authority Space flow; bindable for parent-controlled mounts. */
+  export let authorityOpen = false;
 
   let current: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
   let refreshing = false;
   let connecting = false;
   let connectError: string | null = null;
   let destroyed = false;
+  $: canSetupSpace = Boolean(spaceService && spaceAgent);
+  $: setupLabel = authorityOpen
+    ? 'Hide household Space setup'
+    : spaceUri
+      ? 'Manage household Space'
+      : 'Create private household Space';
 
   $: if (!service && snapshot) current = snapshot;
   $: view = describeHouseholdSyncStatus(
@@ -224,9 +249,40 @@
     </div>
   {/if}
 
-  <!-- Mount points for later Settings sync flows (4.1.2 authority, 4.1.3 join, 4.1.4 seed, 4.1.5 leave). -->
-  <div class="sync-flows">
-    <slot name="authority" />
+  <div class="space-setup-block">
+    <button
+      type="button"
+      class="secondary-btn full space-setup-btn"
+      on:click={() => (authorityOpen = !authorityOpen)}
+      disabled={!canSetupSpace}
+      aria-expanded={canSetupSpace ? authorityOpen : undefined}
+      aria-controls={canSetupSpace ? 'household-authority-flow' : undefined}
+      aria-describedby={canSetupSpace ? undefined : 'household-space-unavailable'}
+    >
+      <Icon name="archive" size={18} />
+      {setupLabel}
+    </button>
+    {#if !canSetupSpace}
+      <p id="household-space-unavailable" class="space-setup-note">
+        Household Space setup isn’t connected on this device yet. Local-only mode is unchanged.
+      </p>
+    {/if}
+  </div>
+
+  <!-- Authority flow mount (4.1.2); join/seed/leave slots remain for later Settings leaves (4.1.3-4.1.5). -->
+  <div class="sync-flows" id={authorityOpen ? 'household-authority-flow' : undefined}>
+    {#if authorityOpen}
+      <CreateSpaceFlow
+        {spaceService}
+        agent={spaceAgent}
+        {spaceUri}
+        online={spaceOnline}
+        baseUrl={inviteBaseUrl}
+        {onSpaceCreated}
+        {onMembersChanged}
+        onClose={() => (authorityOpen = false)}
+      />
+    {/if}
     <slot name="join" />
     <slot name="seed" />
     <slot name="leave" />
@@ -301,6 +357,9 @@
   .connect-btn { min-height: 48px; }
   .connect-note, .connect-error { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .connect-error { color: #9e3526; }
+  .space-setup-block { margin-top: 10px; }
+  .space-setup-btn { min-height: 48px; width: 100%; }
+  .space-setup-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .sync-flows { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .sync-flows:empty { display: none; }
   .sync-privacy {
