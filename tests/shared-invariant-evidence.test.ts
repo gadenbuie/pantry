@@ -18,6 +18,7 @@ import {
 import {
   PANTRY_MOVEMENT_NSID
 } from '../src/lib/shared/records.ts';
+import { foldItemMovements } from '../src/lib/shared/fold.ts';
 import {
   parseCachedSpaceRecord
 } from '../src/lib/repository/sharedPantryRepository.ts';
@@ -58,6 +59,68 @@ test('shared-stock invariant: quantity folds per-author movements in determinist
       { timestamp: 2_500, sourceAuthor: bob.did, delta: 1, quantityAfter: 3 },
       { timestamp: 3_000, sourceAuthor: ALICE, delta: -3, quantityAfter: 0 },
       { timestamp: 3_000, sourceAuthor: bob.did, delta: 3, quantityAfter: 3 }
+    ]
+  );
+});
+
+test('shared-stock invariant: same-author same-timestamp movements fold by ascending record key', async () => {
+  const { alice, bob } = await createWorld({ now: 1_000, randomBytes: [1, 2] });
+  unwrap(await alice.repo.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 0));
+  await syncAll([alice, bob]);
+
+  // Same author, same injected clock: only the record key separates them.
+  alice.setNow(2_000);
+  const add = unwrap(await alice.repo.adjustItem(OATS_KEY, 4, 'scan'));
+  const use = unwrap(await alice.repo.adjustItem(OATS_KEY, -2, 'scan'));
+  assert.ok(add);
+  assert.ok(use);
+  const addKey = add.id.slice(ALICE.length + 1);
+  const useKey = use.id.slice(ALICE.length + 1);
+  assert.notEqual(addKey, useKey);
+  assert.ok(addKey < useKey, 'second movement has the greater record key');
+
+  await syncAll([alice, bob]);
+  const view = await assertConverged(alice, bob);
+  assert.equal(byId(view.data.items, OATS_KEY).quantity, 2);
+
+  const records = await cachedDomainRecords(alice);
+  const movements = records.movements.filter((movement) => movement.itemKey === OATS_KEY);
+  assert.deepEqual(
+    movements.map((movement) => [movement.recordKey, movement.delta]).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0
+    ),
+    [
+      [addKey, 4],
+      [useKey, -2]
+    ]
+  );
+  const expectedFold = [
+    { recordKey: addKey, delta: 4, quantityAfter: 4 },
+    { recordKey: useKey, delta: -2, quantityAfter: 2 }
+  ];
+  const viewOrder = view.data.movements
+    .filter((movement) => movement.itemId === OATS_KEY)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((movement) => ({
+      recordKey: movement.id.slice(ALICE.length + 1),
+      delta: movement.delta,
+      quantityAfter: movement.quantityAfter
+    }));
+  assert.deepEqual(viewOrder, expectedFold);
+
+  // Reversing input order must not change the fold, so a missing or reversed
+  // record-key tie-break cannot pass just because the cache listed keys sorted.
+  const reversed = foldItemMovements(movements.slice().reverse());
+  assert.equal(reversed.quantity, 2);
+  assert.deepEqual(
+    reversed.movements.map(({ movement, effectiveDelta, quantityAfter }) => ({
+      recordKey: movement.recordKey,
+      effectiveDelta,
+      quantityAfter
+    })),
+    [
+      { recordKey: addKey, effectiveDelta: 4, quantityAfter: 4 },
+      { recordKey: useKey, effectiveDelta: -2, quantityAfter: 2 }
     ]
   );
 });
