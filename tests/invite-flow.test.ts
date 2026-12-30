@@ -707,7 +707,11 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
   assert.match(section, /onApproved=\{onJoinApproved\}/);
   assert.match(section, /onClose=\{\(\) => \(joinOpen = false\)\}/);
   assert.match(section, /Joining a household Space isn’t connected on this device yet/);
-  assert.match(section, /joinInviteHref && joinInviteHref !== lastJoinInviteHref[\s\S]*?joinOpen = true/);
+  assert.match(
+    section,
+    /\$: if \(joinInviteHref !== lastJoinInviteHref\) \{\s*lastJoinInviteHref = joinInviteHref;\s*if \(joinInviteHref !== null\) joinOpen = true;\s*\}/,
+    'auto-open tracks null resets so a repeated same href reopens the flow'
+  );
   assert.match(section, /\.join-btn \{ min-height: 48px; width: 100%; \}/);
   assert.match(settings, /import type \{ AuthSessionService \}/);
   assert.match(settings, /import type \{ JoinApprovalCheck, JoinApprovalContext \}/);

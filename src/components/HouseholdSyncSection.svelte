@@ -73,9 +73,9 @@
       : 'Create private household Space';
 
   let lastJoinInviteHref: string | null = null;
-  $: if (joinInviteHref && joinInviteHref !== lastJoinInviteHref) {
+  $: if (joinInviteHref !== lastJoinInviteHref) {
     lastJoinInviteHref = joinInviteHref;
-    joinOpen = true;
+    if (joinInviteHref !== null) joinOpen = true;
   }
 
   $: if (!service && snapshot) current = snapshot;
