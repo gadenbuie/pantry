@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   LOCAL_ONLY_HOUSEHOLD_SYNC,
   countPendingOutboxEntries,
@@ -188,6 +189,20 @@ test('snapshot guard rejects non-snapshot refresh values', () => {
   assert.equal(isHouseholdSyncSnapshot(null), false);
   assert.equal(isHouseholdSyncSnapshot(true), false);
   assert.equal(isHouseholdSyncSnapshot({ mode: 'other' }), false);
+});
+
+test('household sync UI keeps the refresh visible label accessible and shows sign-in on auth error', () => {
+  const source = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  const refreshButton =
+    source.match(/<button[^>]*class="secondary-btn full refresh-btn"[\s\S]*?<\/button>/)?.[0] ?? '';
+  const refreshTag = refreshButton.match(/<button[^>]*>/s)?.[0] ?? '';
+  assert.match(refreshButton, /Refresh now/);
+  assert.doesNotMatch(refreshTag, /aria-label=/);
+  assert.match(source, /view\.mode !== 'shared' \|\| view\.needsSignIn/);
+  assert.match(source, /view\.needsSignIn\s*\?\s*'Sign in again for household sync'/);
 });
 
 test('countPendingOutboxEntries counts sendable entries only', () => {

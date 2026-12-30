@@ -168,7 +168,6 @@
           class="secondary-btn full refresh-btn"
           on:click={handleRefresh}
           disabled={!view.canRefresh || refreshing || !hasRefresh}
-          aria-label="Refresh household sync"
         >
           <Icon name="refresh" size={18} />
           {refreshing || current.busy ? 'Refreshing…' : 'Refresh now'}
