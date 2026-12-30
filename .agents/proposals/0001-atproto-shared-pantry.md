@@ -12,7 +12,7 @@ source: Operator request, synthesizing an AT Protocol Spaces research report (De
 
 ## Summary
 
-Make the shared multi-phone pantry an optional **AT Protocol Space** shared by the two household members. Each member's scans, uses, edits, undos, and shopping-list picks are written as records to their own Personal Data Server (PDS), and each phone keeps an offline cache and folds both members' records into one pantry view. Local-only use, account-free scanning, manual entry, JSON backup, and the existing scanner experience stay available.
+Make the shared multi-phone pantry an optional **AT Protocol Space** shared by the people managing a household. Each person's scans, uses, edits, undos, and shopping-list picks are written as records to their own Personal Data Server (PDS), and each phone keeps an offline cache and folds the household's records into one pantry view. Local-only use, account-free scanning, manual entry, JSON backup, and the existing scanner experience stay available.
 
 ## Motivation
 
@@ -59,7 +59,9 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 
 - `client-metadata.json` is a plain static JSON file hosted at a public HTTPS URL; it is not the lexicon store.
 - Lexicons are **records in an atproto repository** under the `com.atproto.lexicon.schema` collection, not files fetched from a website. They are discovered through a DNS TXT record such as `_lexicon.<domain>` pointing at the publishing account's DID. A Space type lexicon and its record lexicons must be published and resolvable before OAuth `space:` scopes for them will succeed.
-- Lexicon NSIDs are reverse-DNS identifiers under a domain the operator controls. `app.pantryscanner.*` would require control of `pantryscanner.app`; if that domain is not owned, the lexicons should use a domain the operator does control (for example a personal domain). Published schemas are effectively permanent public identifiers, so the domain must be chosen before publishing; optional fields should not be required so schemas can evolve.
+- Lexicon NSIDs are reverse-DNS identifiers under a domain the operator controls. The operator controls `garrickadenbuie.com` through Cloudflare DNS and will use `pantry.garrickadenbuie.com` as the lexicon authority, yielding NSIDs such as `com.garrickadenbuie.pantry.item`, `com.garrickadenbuie.pantry.movement`, `com.garrickadenbuie.pantry.shoppingPick`, and `com.garrickadenbuie.pantry.space`. These resolve through a DNS TXT record at `_lexicon.pantry.garrickadenbuie.com` pointing at the DID of the account that publishes the schema records.
+- Schema publishing happens once, by the app owner/namespace authority, for everyone. Individual users and household members do not publish schemas or need their own domains; they only need atproto accounts to hold pantry records. Each household still creates its own Space instance through its own member authority.
+- The lexicon authority subdomain does not need to serve schemas over HTTP; it needs only the DNS TXT record, plus DNS/hosting for the app and `client-metadata.json` if the same subdomain is used as the public app origin. Published schemas are public identifiers and are effectively permanent (compatible changes only; breaking changes need new NSIDs), so optional fields should not be required so schemas can evolve.
 
 ### 6. Portability and exit
 
@@ -85,7 +87,9 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 
 ## Agreed
 
-None yet. This draft explores the atproto direction requested by the operator; no product, architecture, or canon decision is recorded as agreed until the operator reviews and accepts it.
+- **Lexicon authority domain.** Use `pantry.garrickadenbuie.com` (under the operator-owned `garrickadenbuie.com`, DNS on Cloudflare) as the lexicon authority domain, giving Pantry NSIDs under `com.garrickadenbuie.pantry.*`. The app owner publishes the schemas once for all users; users and household members do not publish schemas or own domains.
+
+No broader product, architecture, or canon decision is agreed until the operator reviews and accepts the proposal.
 
 ## Set aside
 
@@ -93,9 +97,8 @@ None yet.
 
 ## Open questions
 
-- **Lexicon authority domain and permanent NSIDs.** Which operator-controlled domain will own the `_lexicon` DNS record and the permanent lexicon IDs? Options: use a domain already owned (for example a personal domain, giving NSIDs like `com.garrickadenbuie.pantry.*` only if that domain is controlled), or register a dedicated domain. `app.pantryscanner.*` cannot be used unless `pantryscanner.app` is owned. This must be settled before publishing schemas or configuring OAuth scopes.
 - **Account requirement for shared sync.** Shared sync needs each member to have an atproto account on a PDS and to be added by the authority; local-only use stays account-free. Is an optional user-owned PDS account an acceptable tradeoff in place of the currently planned Cloudflare account/invite backend? Accepting changes the principle/vision language about account-bound alternatives; rejecting points back to option B or another non-PDS sync path.
-- **Public HTTPS origin for the PWA and OAuth.** OAuth client metadata must live at a public URL and redirect to the exact app origin, which the current LAN host cannot reliably provide to phones/PDSes. Options: host the static shell (no pantry data) on a free public static host and keep the LAN server for local-only/dev use, or keep LAN-only as local mode and run a separate public deployment for shared mode. Which origin(s) should shared sync support?
+- **Public HTTPS origin and static host for the PWA and OAuth.** OAuth client metadata must live at a public URL and redirect to the exact app origin, which the current LAN host cannot reliably provide to phones/PDSes. Given the agreed lexicon domain `pantry.garrickadenbuie.com`, options for the app origin are: serve the static shell at `https://pantry.garrickadenbuie.com/` via GitHub Pages, Cloudflare Pages, or Netlify and keep the LAN server for local-only/dev use; or keep LAN-only as local mode and run a separate public deployment elsewhere for shared mode. Hosting choice needs confirmation; no runtime server is needed for static hosting.
 - **Sync freshness and notification expectations.** Recommendation: v1 polls on launch, foreground, online, and a 30–60 second foreground interval with no server; no push notifications. If sub-second updates or push are required, add an optional small server later (cost and operations increase). Is polling sufficient for v1?
 - **PDS-host privacy expectation.** The Space is non-public and off the firehose, but the PDS host can read household records; no end-to-end encryption is proposed. Is trusting a chosen PDS host with pantry contents acceptable, or is client-side encryption a prerequisite for shared sync?
 
@@ -133,11 +136,11 @@ with:
 
 In **Roadmap**, replace:
 
-> 1. Shared multi-phone live pantry on Cloudflare free-tier infrastructure (private to the owner and spouse first).
+> 1. Shared multi-phone live pantry on Cloudflare free-tier infrastructure (private to one household first).
 
 with:
 
-> 1. Shared multi-phone live pantry backed by an AT Protocol Space (private to the owner and spouse first), with local-only fallback and JSON export/restore.
+> 1. Shared multi-phone live pantry backed by an AT Protocol Space (private to one household first), with local-only fallback and JSON export/restore.
 
 #### `docs/design/principles.md`
 
@@ -166,7 +169,7 @@ Acceptance selects an optional shared household pantry backed by an atproto Spac
 - A settings-based household sync setup where the authority creates a private Space, adds the other member's DID through an invite handshake, and each member can seed/merge local items or start from the shared pantry; sign-in failure or leaving returns to a working local pantry.
 - Cross-phone shared truth for barcoded items and stock changes: scans, uses, manual adjustments, exact undos, metadata edits, Low/Out status, usage pace, history, and explicit shopping picks converge from both members' records; offline actions queue locally and sync when reachable; Put away review remains atomic and idempotent.
 - Deterministic movement folding with clamping and conflict convergence; no last-writer-wins quantity overwrite; user-typed names preserved when lookup details arrive.
-- Publishing the Pantry Space and record lexicons under an operator-controlled domain with `_lexicon` DNS resolution, and hosting OAuth client metadata on the agreed public origin with scopes limited to the Pantry Space.
+- Publishing the Pantry Space and record lexicons once under `com.garrickadenbuie.pantry.*` with `_lexicon.pantry.garrickadenbuie.com` DNS resolution, and hosting OAuth client metadata on the agreed public origin with scopes limited to the Pantry Space.
 - JSON backup/export/import for the folded shared pantry and an exit path that lets a member keep/export their own records if the Space becomes unavailable.
 - Updated documentation and tests covering shared-mode guarantees; existing local-only mode, barcode scanning, manual fallbacks, Check mode, product lookup, and design-system rules remain intact.
 
@@ -175,7 +178,7 @@ Not selected:
 - A Pantry-operated sync database, AppView, or Cloudflare Durable Object backend.
 - Web Push, WebSockets, background sync, or sub-second real-time updates (unless an open question resolves to require them).
 - Recipes or meal planning; the roadmap keeps recipes later, and a future recipe collection can be added separately.
-- Public multi-household onboarding or signup beyond the owner and spouse; household scoping still applies.
+- Public multi-household onboarding or signup beyond the people in one household; household scoping still applies.
 - End-to-end encryption (unless the privacy open question requires it before sync).
 - Changes to scanner workflow, barcode/lookup rules, or visual design.
 
@@ -187,6 +190,6 @@ Documentation affected: update `README.md` (storage, accounts, sync/invites, exp
 - Spaces (Proposal 0016) entered public beta on December 1, 2026 with reference PDS and `bsky.social` PDS support. Official TypeScript support is in `@atproto/lex`, `@atproto/lex-space` (`SpaceClient`, `SpaceManager`, `SpaceReader`, `memberspace`), and `@atproto/oauth-client-browser`.
 - A Space is identified by `at:space/{authority}/{spaceType}/{skey}`; each member writes only to their own PDS repository, and clients read the Space writer set and sync via `SpaceReader`/`SpaceClient` with short-lived, SDK-renewed space credentials. There is no global firehose for Spaces; member writes notify the authority's PDS and clients pull/sync repositories.
 - Access policy uses `com.atproto.memberspace.policy`; the authority adds members through `putMembers([{ did, read: true, write: true }])`. Only the authority can change membership, so adding a member requires the authority to be online/signed in. A Space type lexicon must be published and resolvable before OAuth `space:` scopes are accepted; otherwise PDSes reject authorization with `invalid_scope`.
-- Lexicon publishing uses `com.atproto.lexicon.schema` records in a repository plus a DNS TXT record `_lexicon.<domain>` pointing at the publishing account DID. `client-metadata.json` is a separately hosted static JSON file.
+- Lexicon publishing uses `com.atproto.lexicon.schema` records in a repository plus a DNS TXT record `_lexicon.<authority-domain>` pointing at the publishing account DID. For a subdomain such as `pantry.garrickadenbuie.com`, the NSID authority is `com.garrickadenbuie.pantry` and the TXT record lives at `_lexicon.pantry.garrickadenbuie.com`; resolution is not hierarchical, so the record must exist at that exact authority domain. Lexicon schemas are public records, while pantry Space records remain non-public. `client-metadata.json` is a separately hosted static JSON file.
 
-Sources: [atproto Lexicon spec](https://atproto.com/specs/lexicon), [Spaces guide](https://atproto.com/guides/spaces), [Spaces data guide](https://atproto.com/guides/spaces-data), [Private apps tutorial](https://atproto.com/guides/private-app-tutorial), [Proposal 0016](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md), [atproto OAuth spec](https://atproto.com/specs/oauth), [`@atproto/lex-space`](https://github.com/bluesky-social/atproto/tree/main/packages/lex/lex-space), [`@atproto/oauth-client-browser`](https://github.com/bluesky-social/atproto/tree/main/packages/oauth/oauth-client-browser), [Spaces field guide](https://atproto.how/atproto-spaces-field-guide/3-addressing), [Are We Spaces Yet](https://arewespacesyet.org/).
+Sources: [atproto Lexicon spec](https://atproto.com/specs/lexicon), [NSID spec](https://atproto.com/specs/nsid), [Spaces guide](https://atproto.com/guides/spaces), [Spaces data guide](https://atproto.com/guides/spaces-data), [Private apps tutorial](https://atproto.com/guides/private-app-tutorial), [Proposal 0016](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md), [atproto OAuth spec](https://atproto.com/specs/oauth), [`@atproto/lex-space`](https://github.com/bluesky-social/atproto/tree/main/packages/lex/lex-space), [`@atproto/oauth-client-browser`](https://github.com/bluesky-social/atproto/tree/main/packages/oauth/oauth-client-browser), [Spaces field guide](https://atproto.how/atproto-spaces-field-guide/3-addressing), [Are We Spaces Yet](https://arewespacesyet.org/).

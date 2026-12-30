@@ -13,12 +13,12 @@ web
 
 ## Users
 
-- **Primary (today and near term):** the owner and their spouse, each scanning from their own phone in a shared household. They scan while putting groceries away in the kitchen, when taking items out to cook or eat, and while standing in a store aisle checking what is already at home.
+- **Primary (today and near term):** the people managing a household, each scanning from their own phone in a shared household. They scan while putting groceries away in the kitchen, when taking items out to cook or eat, and while standing in a store aisle checking what is already at home.
 - **Secondary (potential future):** other families running or adopting the app, which would require clean household separation and per-household data isolation. Desktop browser use exists as a secondary surface, not the primary usage scene.
 
 ## Product Purpose
 
-Pantry is a phone-first household pantry tracker that makes knowing what you have — and what you need to buy — nearly effortless. Success means scanning and confirming an item is faster than typing or thinking about it, stock counts stay trustworthy across both spouses' phones, and low/out-of-stock filters plus usage pace answer "what should we buy?" while the grocery list itself only includes items the user explicitly picks.
+Pantry is a phone-first household pantry tracker that makes knowing what you have — and what you need to buy — nearly effortless. Success means scanning and confirming an item is faster than typing or thinking about it, stock counts stay trustworthy across all phones used by people managing the household, and low/out-of-stock filters plus usage pace answer "what should we buy?" while the grocery list itself only includes items the user explicitly picks.
 
 ## Positioning
 
@@ -38,7 +38,7 @@ Low-friction repeated barcode scanning (camera stays alive between scans, quanti
 - **Storage today vs. target architecture:** Currently data lives in `localStorage` on each browser origin and device (`pantry-dev-*` vs `pantry-prod-*` namespaces, iOS Home Screen containers separate from Safari tabs), moved between phones only via JSON backup. **This does not yet deliver multi-phone live sync.** Moving to shared household sync (planned on Cloudflare free-tier infrastructure) is an agreed product direction. Do not cut corners that would block clean multi-household isolation later: model data and operations with explicit household scoping and separation in mind, even while initial access is private to two people.
 - **Architecture constraints:** Keep runtime dependencies minimal and architecture simple (currently Svelte 5 + TypeScript + Vite, with `@zxing/browser` / `@zxing/library` lazy-loaded). Pure logic and Node `node:test` unit tests stay dependency-light. Manual barcode, photo, and manual-item fallbacks must remain available.
 - **Roadmap (explicitly sequenced, not yet built):**
-  1. Shared multi-phone live pantry on Cloudflare free-tier infrastructure (private to the owner and spouse first).
+  1. Shared multi-phone live pantry on Cloudflare free-tier infrastructure (private to one household first).
   2. Grocery list support (extending beyond today's shareable restock text list).
   3. Recipes via [Cooklang](https://cooklang.org/) ("cook language"), leveraging the grocery-list foundation.
   Until explicitly requested, do not pull recipes or meal planning forward ahead of this sequence.
