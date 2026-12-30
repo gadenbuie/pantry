@@ -12,7 +12,7 @@ source: Operator request, synthesizing an AT Protocol Spaces research report (De
 
 ## Summary
 
-Make the shared multi-phone pantry an optional **AT Protocol Space** shared by the people managing a household. Each person's scans, uses, edits, undos, and shopping-list picks are written as records to their own Personal Data Server (PDS), and each phone keeps an offline cache and folds the household's records into one pantry view. Local-only use, account-free scanning, manual entry, JSON backup, and the existing scanner experience stay available.
+Make the shared multi-phone pantry an optional **AT Protocol Space** shared by the people managing a household. Each person's scans, uses, edits, undos, and shopping-list picks are written as records to their own Personal Data Server (PDS), and each phone keeps an offline cache and folds the household's records into one pantry view. Using shared sync requires each participant to have an atproto account on a PDS; local-only use, account-free scanning, manual entry, JSON backup, and the existing scanner experience stay available without one.
 
 ## Motivation
 
@@ -91,6 +91,8 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 - **Public app origin and static hosting.** Use `https://pantry.grrrck.xyz/` as the stable public origin for the Pantry PWA and OAuth client metadata, served as a static site by GitHub Pages from the Pantry repository. No runtime server is introduced; the LAN server remains for local-only and development use.
 - **AT Protocol as the sole shared-sync mechanism.** Shared sync is backed only by an AT Protocol Space; the Cloudflare-hosted sync database is not being pursued at this time, and no Pantry-operated fallback sync backend is planned.
 - **Account prerequisite for shared sync.** Using shared sync requires each participating household member to have an atproto account on a PDS (for example Bluesky or any compatible PDS) and to be added to the household Space by its authority. Local-only use remains the default/fallback and stays account-free; no account is required unless someone turns on shared sync.
+- **Polling-only sync freshness for v1.** Phones refresh shared state on app launch, foregrounding, `online`, a gentle foreground interval of about 30–60 seconds, and optional pull-to-refresh. No Pantry-operated server, Web Push, WebSockets, background sync, or sub-second real-time updates are part of v1; the other phone may be tens of seconds behind while both are open and no notifications are sent.
+- **PDS-host privacy boundary accepted.** Shared records live in a non-public Space hosted on each member's chosen PDS; it is not on the public firehose or public to the internet, but the PDS provider can read the stored records. The household can choose which PDS to use. No client-side end-to-end encryption is required for v1; if desired later, that would be a separate proposal/design.
 
 ### Hosting and domain setup details
 
@@ -111,11 +113,12 @@ These agreed decisions point to the draft direction above; the canon changes bel
 ## Set aside
 
 - **Cloudflare-hosted sync backend.** The operator is not pursuing a Cloudflare-backed database at this time; the AT Protocol Space is the only shared-sync option, with no Pantry-operated fallback sync backend planned.
+- **Web Push, WebSockets, background sync, or a real-time server in v1.** Operator accepted polling-only v1 with no server; an optional server may be considered later only if polling proves insufficient.
+- **Client-side end-to-end encryption before sync.** Operator accepted the permissioned Space on a chosen PDS provider, where the provider can read household records; E2E encryption is not required for v1 and would need its own proposal.
 
 ## Open questions
 
-- **Sync freshness and notification expectations.** Recommendation: v1 polls on launch, foreground, online, and a 30–60 second foreground interval with no server; no push notifications. If sub-second updates or push are required, add an optional small server later (cost and operations increase). Is polling sufficient for v1?
-- **PDS-host privacy expectation.** The Space is non-public and off the firehose, but the PDS host can read household records; no end-to-end encryption is proposed. Is trusting a chosen PDS host with pantry contents acceptable, or is client-side encryption a prerequisite for shared sync?
+None. All consequential decisions for planning are recorded above.
 
 ## Changes on acceptance
 
@@ -182,7 +185,9 @@ The existing **Household isolation by design — Planned** invariant remains unc
 Acceptance selects an optional shared household pantry backed by an atproto Space, including:
 
 - A settings-based household sync setup where the authority creates a private Space, adds the other member's DID through an invite handshake, and each member can seed/merge local items or start from the shared pantry; sign-in failure or leaving returns to a working local pantry.
-- Cross-phone shared truth for barcoded items and stock changes: scans, uses, manual adjustments, exact undos, metadata edits, Low/Out status, usage pace, history, and explicit shopping picks converge from both members' records; offline actions queue locally and sync when reachable; Put away review remains atomic and idempotent.
+- Cross-phone shared truth for barcoded items and stock changes: scans, uses, manual adjustments, exact undos, metadata edits, Low/Out status, usage pace, history, and explicit shopping picks converge from household members' records; offline actions queue locally and sync when reachable; Put away review remains atomic and idempotent.
+- Polling-only v1 sync with no Pantry-operated server: refresh on launch, foreground, network return, a gentle foreground interval, and pull-to-refresh; no push notifications or sub-second real-time layer.
+- Shared records stored in a non-public Space on each member's chosen PDS under the accepted host-trust boundary; document plainly that the PDS host can read household records and that households can choose their PDS.
 - Deterministic movement folding with clamping and conflict convergence; no last-writer-wins quantity overwrite; user-typed names preserved when lookup details arrive.
 - Publishing the Pantry Space and record lexicons once under `xyz.grrrck.pantry.*` with `_lexicon.pantry.grrrck.xyz` DNS resolution, serving the static PWA and OAuth client metadata from GitHub Pages at `https://pantry.grrrck.xyz/` with scopes limited to the Pantry Space, and documenting the GitHub Pages custom-domain, DNS, verification, and HTTPS steps.
 - JSON backup/export/import for the folded shared pantry and an exit path that lets a member keep/export their own records if the Space becomes unavailable.
@@ -191,10 +196,10 @@ Acceptance selects an optional shared household pantry backed by an atproto Spac
 Not selected:
 
 - A Pantry-operated sync database, AppView, or Cloudflare Durable Object backend.
-- Web Push, WebSockets, background sync, or sub-second real-time updates (unless an open question resolves to require them).
+- Web Push, WebSockets, background sync, or sub-second real-time updates.
 - Recipes or meal planning; the roadmap keeps recipes later, and a future recipe collection can be added separately.
 - Public multi-household onboarding or signup beyond the people in one household; household scoping still applies.
-- End-to-end encryption (unless the privacy open question requires it before sync).
+- End-to-end encryption; it is not required for v1 and would be a separate future proposal if wanted.
 - Changes to scanner workflow, barcode/lookup rules, or visual design.
 
 Documentation affected: update `README.md` (storage, accounts, sync/invites, export, GitHub Pages custom-domain/DNS/verification/HTTPS setup, and lexicon publishing) and `AGENTS.md` (architecture, storage, auth, testing, dependency constraints) as implementation makes them true. Add a planned design overview `docs/design/overviews/atproto-sync.md` covering the Space model, record/fold/undo semantics, offline outbox, auth/invite flow, sync boundaries, and exit path; link it from `docs/design/overviews/index.md` and `docs/design/index.md`. The overview becomes current only as implementation makes its claims true. `docs/design/vision.md`, `principles.md`, and `invariants.md` change at acceptance as written above.
