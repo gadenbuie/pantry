@@ -50,8 +50,10 @@ export interface OutboxFlusherOptions {
 export interface OutboxFlusher {
   /**
    * Flush ready outbox entries in deterministic enqueue order. Concurrent
-   * calls share one active flush (SingleFlight). Never schedules timers or
-   * background work; the caller owns sync triggers.
+   * calls share one active flush (SingleFlight); after `cancel()`, a new flush
+   * waits for the canceled drain to settle and then starts a fresh drain under
+   * the new cancellation version. Never schedules timers or background work;
+   * the caller owns sync triggers.
    */
   flush(): Promise<OutboxFlushResult>;
   /** Cancel the active flush (for sign-out), aborting the in-flight request. */
@@ -110,6 +112,7 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
 
   let cancelVersion = 0;
   let activeController: AbortController | null = null;
+  let activeFlush: { version: number; promise: Promise<OutboxFlushResult> } | null = null;
 
   async function resolveAgent(): Promise<SpaceAgentLike | null> {
     try {
@@ -323,15 +326,31 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
     return result;
   }
 
+  function flush(): Promise<OutboxFlushResult> {
+    const version = cancelVersion;
+    if (activeFlush) {
+      if (activeFlush.version === version) return activeFlush.promise;
+      // A canceled drain is still settling. Wait for it to release the
+      // single-flight slot, then start or join a drain for this version.
+      return activeFlush.promise.then(
+        () => flush(),
+        () => flush()
+      );
+    }
+    const promise = flight.run(() => drain(version));
+    const tracked = promise.finally(() => {
+      if (activeFlush?.promise === tracked) activeFlush = null;
+    });
+    activeFlush = { version, promise: tracked };
+    return tracked;
+  }
+
   return {
     get isFlushing(): boolean {
       return flight.isActive;
     },
 
-    flush(): Promise<OutboxFlushResult> {
-      const version = cancelVersion;
-      return flight.run(() => drain(version));
-    },
+    flush,
 
     cancel(): void {
       cancelVersion += 1;

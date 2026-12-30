@@ -413,7 +413,9 @@ async function readPendingOutboxCoordinates(
  *   cached records of writers reported removed are pruned;
  * - own coordinates with pending outbox entries are never overwritten or
  *   deleted, so pull cannot erase unflushed local writes;
- * - malformed listed records are skipped and reported, never cached;
+ * - malformed listed records are skipped and reported, never cached, and a
+ *   skipped listed record key leaves any previously verified cached copy at
+ *   that coordinate intact instead of deleting it as absent;
  * - cache writes are rolled back on storage failure before returning `failed`.
  *
  * Quantity is never cached or written here; cached wire records are folded to
@@ -555,6 +557,17 @@ export async function pullSharedPantry(
 
           for (const record of pair.records) {
             remoteRecordKeys.add(record.recordKey);
+          }
+          // A record present in the listing but skipped as malformed or
+          // unverifiable still occupies its coordinate remotely, so keep any
+          // previously verified cache copy rather than treating it as absent.
+          for (const entry of pair.skipped) {
+            if (typeof entry.recordKey === 'string' && entry.recordKey) {
+              remoteRecordKeys.add(entry.recordKey);
+            }
+          }
+
+          for (const record of pair.records) {
             const coordinate = coordinateKey(authorDid, collection, record.recordKey);
             if (authorDid === scope.accountDid && protectedCoordinates.has(coordinate)) {
               blockedCoordinates.add(coordinate);
