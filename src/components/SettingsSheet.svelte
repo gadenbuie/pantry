@@ -13,6 +13,8 @@
     SpaceAgentLike,
     SpaceService
   } from '../lib/atproto/space';
+  import type { AuthSessionService } from '../lib/atproto/oauth.ts';
+  import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
@@ -29,6 +31,12 @@
   export let inviteBaseUrl: string | null = null;
   export let onSpaceCreated: ((space: CreatedSpace) => void | Promise<void>) | null = null;
   export let onMembersChanged: (() => void | Promise<void>) | null = null;
+  // Optional member join flow wiring; absent props keep the join trigger inert.
+  export let authService: AuthSessionService | null = null;
+  export let joinOpen = false;
+  export let joinInviteHref: string | null = null;
+  export let joinCheckApproval: JoinApprovalCheck | null = null;
+  export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -124,6 +132,11 @@
     {inviteBaseUrl}
     {onSpaceCreated}
     {onMembersChanged}
+    {authService}
+    bind:joinOpen
+    {joinInviteHref}
+    {joinCheckApproval}
+    {onJoinApproved}
   />
 
   <h3>Backup & restore</h3>

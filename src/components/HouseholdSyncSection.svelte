@@ -10,11 +10,14 @@
     type HouseholdSyncSnapshot
   } from '../lib/sync/status';
   import CreateSpaceFlow from './CreateSpaceFlow.svelte';
+  import JoinSpaceFlow from './JoinSpaceFlow.svelte';
   import type {
     CreatedSpace,
     SpaceAgentLike,
     SpaceService
   } from '../lib/atproto/space';
+  import type { AuthSessionService } from '../lib/atproto/oauth.ts';
+  import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
 
   /**
    * Injectable service/hook boundary. With no service or hooks this section is
@@ -43,6 +46,17 @@
   export let onMembersChanged: (() => void | Promise<void>) | null = null;
   /** Open state for the authority Space flow; bindable for parent-controlled mounts. */
   export let authorityOpen = false;
+  /**
+   * Optional member join wiring (injectable OAuth session boundary for sign-in
+   * and a deep-link/manual invite). Without either the join trigger stays an
+   * inert placeholder and no OAuth or Space calls happen.
+   */
+  export let authService: AuthSessionService | null = null;
+  /** Open state for the member join flow; bindable for parent-controlled mounts. */
+  export let joinOpen = false;
+  export let joinInviteHref: string | null = null;
+  export let joinCheckApproval: JoinApprovalCheck | null = null;
+  export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
 
   let current: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
   let refreshing = false;
@@ -50,11 +64,19 @@
   let connectError: string | null = null;
   let destroyed = false;
   $: canSetupSpace = Boolean(spaceService && spaceAgent);
+  $: canJoin = Boolean(authService || joinInviteHref);
+  $: joinLabel = joinOpen ? 'Hide household join' : 'Join a household Space';
   $: setupLabel = authorityOpen
     ? 'Hide household Space setup'
     : spaceUri
       ? 'Manage household Space'
       : 'Create private household Space';
+
+  let lastJoinInviteHref: string | null = null;
+  $: if (joinInviteHref !== lastJoinInviteHref) {
+    lastJoinInviteHref = joinInviteHref;
+    if (joinInviteHref !== null) joinOpen = true;
+  }
 
   $: if (!service && snapshot) current = snapshot;
   $: view = describeHouseholdSyncStatus(
@@ -269,7 +291,27 @@
     {/if}
   </div>
 
-  <!-- Authority flow mount (4.1.2); join/seed/leave slots remain for later Settings leaves (4.1.3-4.1.5). -->
+  <div class="join-block">
+    <button
+      type="button"
+      class="secondary-btn full join-btn"
+      on:click={() => (joinOpen = !joinOpen)}
+      disabled={!canJoin}
+      aria-expanded={canJoin ? joinOpen : undefined}
+      aria-controls={canJoin && joinOpen ? 'household-join-flow' : undefined}
+      aria-describedby={canJoin ? undefined : 'household-join-unavailable'}
+    >
+      <Icon name="share" size={18} />
+      {joinLabel}
+    </button>
+    {#if !canJoin}
+      <p id="household-join-unavailable" class="join-note">
+        Joining a household Space isn’t connected on this device yet. Local-only mode is unchanged.
+      </p>
+    {/if}
+  </div>
+
+  <!-- Authority flow mount (4.1.2) and join flow mount (4.1.3); seed/leave slots remain for later Settings leaves (4.1.4-4.1.5). -->
   <div class="sync-flows" id={authorityOpen ? 'household-authority-flow' : undefined}>
     {#if authorityOpen}
       <CreateSpaceFlow
@@ -282,6 +324,20 @@
         {onMembersChanged}
         onClose={() => (authorityOpen = false)}
       />
+    {/if}
+    {#if joinOpen}
+      <div id="household-join-flow">
+        <JoinSpaceFlow
+          {authService}
+          {spaceService}
+          inviteHref={joinInviteHref}
+          baseUrl={inviteBaseUrl}
+          online={spaceOnline}
+          checkApproval={joinCheckApproval}
+          onApproved={onJoinApproved}
+          onClose={() => (joinOpen = false)}
+        />
+      </div>
     {/if}
     <slot name="join" />
     <slot name="seed" />
@@ -360,6 +416,9 @@
   .space-setup-block { margin-top: 10px; }
   .space-setup-btn { min-height: 48px; width: 100%; }
   .space-setup-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
+  .join-block { margin-top: 10px; }
+  .join-btn { min-height: 48px; width: 100%; }
+  .join-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .sync-flows { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .sync-flows:empty { display: none; }
   .sync-privacy {
