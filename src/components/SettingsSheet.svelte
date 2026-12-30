@@ -6,9 +6,53 @@
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
+  import HouseholdSyncSection from './HouseholdSyncSection.svelte';
+  import type { HouseholdSyncService, HouseholdSyncSnapshot } from '../lib/sync/status';
+  import type {
+    CreatedSpace,
+    SpaceAgentLike,
+    SpaceService
+  } from '../lib/atproto/space';
+  import type { AuthSessionService } from '../lib/atproto/oauth.ts';
+  import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
+  import type { SeedSource } from '../lib/sync/seed';
+  import type { SeedChoiceService } from '../lib/sync/seedChoice';
+  import type { JsonDownloader, LeaveSyncService } from '../lib/sync/exitUi';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
+  // Optional household sync wiring; absent props keep Settings inert local-only.
+  export let syncService: HouseholdSyncService | null = null;
+  export let syncSnapshot: HouseholdSyncSnapshot | null = null;
+  export let onConnectSync: (() => void | Promise<void>) | null = null;
+  export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
+  // Optional authority Space flow wiring; absent props render the inert placeholder.
+  export let spaceService: SpaceService | null = null;
+  export let spaceAgent: SpaceAgentLike | null = null;
+  export let spaceUri: string | null = null;
+  export let spaceOnline: boolean | null = null;
+  export let inviteBaseUrl: string | null = null;
+  export let onSpaceCreated: ((space: CreatedSpace) => void | Promise<void>) | null = null;
+  export let onMembersChanged: (() => void | Promise<void>) | null = null;
+  // Optional member join flow wiring; absent props keep the join trigger inert.
+  export let authService: AuthSessionService | null = null;
+  export let joinOpen = false;
+  export let joinInviteHref: string | null = null;
+  export let joinCheckApproval: JoinApprovalCheck | null = null;
+  export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  // Optional seed/merge choice wiring; absent service leaves the dialog inert.
+  export let seedService: SeedChoiceService | null = null;
+  export let seedLocalItems: SeedSource | null = null;
+  export let seedOnline: boolean | null = null;
+  export let seedOperationId: string | null = null;
+  export let seedOpen = false;
+  // Optional leave/sign-out exit wiring; absent props keep the exit flow inert.
+  export let leaveService: LeaveSyncService | null = null;
+  export let onSignOut: (() => void | Promise<void>) | null = null;
+  export let leavePdsHost: string | null = null;
+  export let leaveDownload: JsonDownloader | null = null;
+  export let reseedOperationId: string | null = null;
+  export let leaveOpen = false;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -91,6 +135,36 @@
       <p>Quantities and history stay in this browser's local storage. Only barcode numbers and product searches are sent to product lookup services.</p>
     </div>
   </div>
+
+  <HouseholdSyncSection
+    service={syncService}
+    snapshot={syncSnapshot}
+    onConnect={onConnectSync}
+    onRefresh={onRefreshSync}
+    {spaceService}
+    {spaceAgent}
+    {spaceUri}
+    {spaceOnline}
+    {inviteBaseUrl}
+    {onSpaceCreated}
+    {onMembersChanged}
+    {authService}
+    bind:joinOpen
+    {joinInviteHref}
+    {joinCheckApproval}
+    {onJoinApproved}
+    {seedService}
+    seedLocalItems={seedLocalItems ?? $pantry}
+    {seedOnline}
+    {seedOperationId}
+    bind:seedOpen
+    {leaveService}
+    {onSignOut}
+    {leavePdsHost}
+    {leaveDownload}
+    {reseedOperationId}
+    bind:leaveOpen
+  />
 
   <h3>Backup & restore</h3>
   <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>
