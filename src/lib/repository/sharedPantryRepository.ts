@@ -117,6 +117,38 @@ export function parseCachedSpaceRecord(raw: unknown): CachedSpaceRecord | null {
 export type SharedPantryViewListener = (view: SharedPantryView) => void;
 export type SharedPantryViewUnsubscribe = () => void;
 
+const sharedWriteQueues = new WeakMap<KeyValueStore, Map<string, Promise<void>>>();
+
+/**
+ * Serialize cache/outbox mutations for one store and scope. Shared repository
+ * writes and pull reconciliation use the same per-scope queue so pull can
+ * never interleave with a local write and overwrite or prune fresh cache data.
+ */
+export function serializeSharedPantryWrite<T>(
+  store: KeyValueStore,
+  scope: SyncScope,
+  task: () => Promise<T>
+): Promise<T> {
+  const key = cachePrefix(scope);
+  let existing = sharedWriteQueues.get(store);
+  if (!existing) {
+    existing = new Map();
+    sharedWriteQueues.set(store, existing);
+  }
+  const queues = existing;
+  const previous = queues.get(key) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  queues.set(key, settled);
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key);
+  });
+  return run;
+}
+
 export type SharedPantryRepositoryOptions = {
   store: KeyValueStore;
   scope: SyncScope;
@@ -322,14 +354,8 @@ export function createSharedPantryRepository(
   const viewStore = writable<SharedPantryView>(emptyView());
   const dataStore = derived(viewStore, ($view) => $view.data);
 
-  let queue: Promise<unknown> = Promise.resolve();
   function serialize<T>(task: () => Promise<T>): Promise<T> {
-    const run = queue.then(task, task);
-    queue = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
+    return serializeSharedPantryWrite(store, scope, task);
   }
 
   function emptyRecords(): SharedRecords {
