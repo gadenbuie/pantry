@@ -739,6 +739,53 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
   };
 }
 
+export const SHARED_SYNC_AUTH_ERROR_MESSAGE =
+  'Sign in again to resume household sync. Your pantry and queued changes stay on this device.';
+
+export interface SharedAuthRecoveryRepository {
+  setSignedOutFailure(error?: {
+    kind?: HouseholdSyncErrorKind;
+    message?: string;
+  }): unknown | Promise<unknown>;
+}
+
+export interface SharedAuthRecoveryOptions {
+  repository: SharedAuthRecoveryRepository;
+  auth: Pick<AuthSessionService, 'signIn'>;
+  accountDid?: string | null;
+  /** Clear the persisted auth DID marker before starting a fresh redirect. */
+  clearSavedAuth?: () => void;
+}
+
+/**
+ * Recover from a shared-mode auth error surfaced by the Settings connect
+ * action: transition the active repository to signed-out (pausing shared
+ * polling while keeping local data and Space config), clear the stale saved
+ * auth marker, and start the full-page OAuth sign-in for the known household
+ * account DID. Without a DID the repository still transitions to signed-out
+ * and the error directs the user to the join flow for a fresh sign-in.
+ */
+export async function recoverSharedSyncAuth(
+  options: SharedAuthRecoveryOptions
+): Promise<void> {
+  const accountDid =
+    typeof options.accountDid === 'string' && options.accountDid.trim().length > 0
+      ? options.accountDid.trim()
+      : null;
+  options.clearSavedAuth?.();
+  await options.repository.setSignedOutFailure({
+    kind: 'auth',
+    message: SHARED_SYNC_AUTH_ERROR_MESSAGE
+  });
+  if (!accountDid) {
+    throw new Error(
+      'Sign in again from Join a household Space with an invite to resume household sync.'
+    );
+  }
+  await options.auth.signIn(accountDid);
+  throw new Error('Sign-in did not open the authorization page.');
+}
+
 export interface CreateAppSyncServiceOptions {
   triggers: Pick<AppSyncTriggers, 'getSnapshot' | 'subscribe' | 'refreshNow'>;
   connect?: () => void | Promise<void>;

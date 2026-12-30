@@ -7,6 +7,8 @@ import {
   createAppSyncTriggers,
   createBrowserTriggerEnvironment,
   createSharedSyncRuntime,
+  recoverSharedSyncAuth,
+  SHARED_SYNC_AUTH_ERROR_MESSAGE,
   syncErrorKind,
   type AppSyncRepository,
   type AppSyncRepositoryStatus,
@@ -15,7 +17,10 @@ import {
   type AppTriggerEventTarget,
   type AppTriggerWindow
 } from '../src/lib/sync/appTriggers.ts';
-import { createActiveRepository } from '../src/lib/repository/activeRepository.ts';
+import {
+  createActiveRepository,
+  readSavedHouseholdSpace
+} from '../src/lib/repository/activeRepository.ts';
 import { createLocalPantryRepository } from '../src/lib/repository/localPantryRepository.ts';
 import { createLocalShoppingRepository } from '../src/lib/repository/localShoppingRepository.ts';
 import { InMemoryKeyValueStore } from '../src/lib/sync/keyValueStore.ts';
@@ -938,6 +943,99 @@ test('active repository exposes the shared store only in shared mode for the syn
   }
 });
 
+test('shared auth recovery transitions to signed-out, clears saved auth, and starts sign-in for the account DID', async () => {
+  const env = installFakeLocalStorage();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store: new InMemoryKeyValueStore(),
+    storage: env.localStorage,
+    setSharedBatchDetector: null
+  });
+  try {
+    assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+    const signInCalls: string[] = [];
+    let cleared = 0;
+    const auth = {
+      signIn: async (identifier: string): Promise<never> => {
+        signInCalls.push(identifier);
+        throw new Error('redirect blocked');
+      }
+    };
+
+    await assert.rejects(
+      () =>
+        recoverSharedSyncAuth({
+          repository: active,
+          auth,
+          accountDid: ALICE,
+          clearSavedAuth: () => {
+            cleared += 1;
+          }
+        }),
+      /redirect blocked/
+    );
+
+    assert.deepEqual(signInCalls, [ALICE]);
+    assert.equal(cleared, 1);
+    const status = active.getStatus();
+    assert.equal(status.mode, 'signed-out');
+    assert.equal(status.errorKind, 'auth');
+    assert.equal(status.error, SHARED_SYNC_AUTH_ERROR_MESSAGE);
+    assert.equal(status.accountDid, null);
+    assert.equal(active.getSharedStore(), null);
+    assert.equal(
+      readSavedHouseholdSpace('prod', env.localStorage),
+      SPACE_A,
+      'Space configuration is preserved for the post-sign-in reconnect'
+    );
+  } finally {
+    active.dispose();
+    env.restore();
+  }
+});
+
+test('shared auth recovery without an account DID still leaves shared mode and points to the join flow', async () => {
+  const env = installFakeLocalStorage();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store: new InMemoryKeyValueStore(),
+    storage: env.localStorage,
+    setSharedBatchDetector: null
+  });
+  try {
+    assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+    const signInCalls: string[] = [];
+    const auth = {
+      signIn: async (identifier: string): Promise<never> => {
+        signInCalls.push(identifier);
+        throw new Error('should not start sign-in without an account DID');
+      }
+    };
+
+    await assert.rejects(
+      () =>
+        recoverSharedSyncAuth({
+          repository: active,
+          auth,
+          accountDid: null
+        }),
+      /Join a household Space/
+    );
+
+    assert.deepEqual(signInCalls, []);
+    assert.equal(active.getStatus().mode, 'signed-out');
+    assert.equal(active.getStatus().errorKind, 'auth');
+    assert.equal(active.getStatus().error, SHARED_SYNC_AUTH_ERROR_MESSAGE);
+  } finally {
+    active.dispose();
+    env.restore();
+  }
+});
+
 test('successful flush acks outbox entries and refreshes pending count even when pull changes nothing', async () => {
   const env = installFakeLocalStorage();
   const store = new InMemoryKeyValueStore();
@@ -1040,9 +1138,14 @@ test('App wires shared sync triggers, manual refresh, status, and keeps scanner 
     'utf8'
   );
 
-  assert.match(app, /import \{\s*createAppHouseholdSyncService,\s*createAppSyncTriggers,\s*createSharedSyncRuntime/);
+  assert.match(app, /import \{\s*createAppHouseholdSyncService,\s*createAppSyncTriggers,\s*createSharedSyncRuntime,\s*recoverSharedSyncAuth/);
   assert.match(app, /appSyncTriggers = createAppSyncTriggers\(\{/);
   assert.match(app, /repository: activeRepository,/);
+  assert.match(
+    app,
+    /if \(syncStatus\.mode === 'shared'\) \{[\s\S]*?if \(syncSnapshot\.errorKind === 'auth' \|\| syncStatus\.errorKind === 'auth'\)[\s\S]*?recoverSharedSyncAuth\(\{[\s\S]*?repository: activeRepository,[\s\S]*?accountDid:/,
+    'shared-mode auth errors re-authenticate instead of only refreshing the cached view'
+  );
   assert.match(
     app,
     /createRuntime: \(\{ scope, repository \}\) => \{[\s\S]*?const store = activeRepository\.getSharedStore\(\);[\s\S]*?if \(!store\) return null;[\s\S]*?createSharedSyncRuntime\(\{[\s\S]*?scope,[\s\S]*?repository,[\s\S]*?store,[\s\S]*?auth: handle\.getService\(\)/,

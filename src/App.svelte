@@ -17,6 +17,7 @@
     createAppHouseholdSyncService,
     createAppSyncTriggers,
     createSharedSyncRuntime,
+    recoverSharedSyncAuth,
     type AppSyncTriggers
   } from './lib/sync/appTriggers';
   import {
@@ -172,6 +173,24 @@
 
   async function handleConnectSync() {
     if (syncStatus.mode === 'shared') {
+      if (syncSnapshot.errorKind === 'auth' || syncStatus.errorKind === 'auth') {
+        ensureSettingsServices();
+        const recoveryService = authService;
+        if (!recoveryService) {
+          throw new Error('Household sync is not ready on this device yet.');
+        }
+        await recoverSharedSyncAuth({
+          repository: activeRepository,
+          auth: recoveryService,
+          accountDid:
+            syncStatus.accountDid ??
+            syncSnapshot.accountDid ??
+            authState.session?.did ??
+            authState.did,
+          clearSavedAuth: () => clearSavedAuthDid()
+        });
+        return;
+      }
       await activeRepository.refresh();
       return;
     }
