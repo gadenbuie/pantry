@@ -965,6 +965,66 @@ test('recoverable failed outbox entries protect pull until recovery, while perma
   assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats 2');
 });
 
+test('expired final-attempt in-flight outbox entry does not pin pull protection', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = Date.now() - 60_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  assert.equal((await repo.updateItem(OATS_KEY, { name: 'Local Oats' })).ok, true);
+
+  const outbox = new Outbox({ store, now: () => now });
+  const entry = (await outbox.list(prodAlice)).find(
+    (candidate) => candidate.recordKey === OATS_KEY
+  )!;
+  assert.ok(entry);
+  // Crash after marking the entry in flight on its final allowed attempt
+  // (default maxAttempts = 5): attempt 5 never reaches markFailed/ack.
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await outbox.markInFlight(prodAlice, entry.id, now);
+    if (attempt < 5) {
+      const failed = await outbox.markFailed(
+        prodAlice,
+        entry.id,
+        `rejected ${attempt}`,
+        now
+      );
+      now = failed.nextAttemptAt!;
+    }
+  }
+  const restarted = new Outbox({ store });
+  const crashed = await restarted.get(prodAlice, entry.id);
+  assert.equal(crashed?.status, 'in_flight');
+  assert.equal(crashed?.attempts, 5);
+  assert.deepEqual(
+    await restarted.listReady(prodAlice),
+    [],
+    'expired final-attempt in-flight entry is never ready again'
+  );
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats', updatedAt: 1000 }))
+  ]);
+  const summary = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(summary.status, 'ok');
+  assert.equal(summary.protected, 0, 'expired final attempt does not protect its coordinate');
+  assert.equal(summary.upserted, 1);
+  const cached = parseCachedSpaceRecord(
+    JSON.parse(
+      (await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!
+    )
+  );
+  assert.equal((cached?.record as WireItemRecord).name, 'Server Oats');
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats');
+});
+
 test('pull only touches cache records in its own profile/account/Space scope', async () => {
   const store = new InMemoryKeyValueStore();
   await putCached(store, devAlice, ALICE, CORN_KEY, itemWire({ itemKey: CORN_KEY, name: 'Dev Corn' }));

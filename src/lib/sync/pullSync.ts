@@ -30,7 +30,7 @@ import {
 } from '../shared/records.ts';
 import type { KeyValueStore } from './keyValueStore.ts';
 import { cachePrefix, type SyncScope } from './namespaces.ts';
-import { isOutboxEntrySendable, Outbox } from './outbox.ts';
+import { Outbox } from './outbox.ts';
 
 export const PULL_COLLECTIONS: readonly PantryCollection[] = [
   PANTRY_RECORD_COLLECTIONS.item,
@@ -392,14 +392,16 @@ async function readPendingOutboxCoordinates(
   store: KeyValueStore,
   scope: SyncScope
 ): Promise<Set<string>> {
-  const entries = await new Outbox({ store }).list(scope);
+  const outbox = new Outbox({ store });
+  const entries = await outbox.list(scope);
   const protectedCoordinates = new Set<string>();
   for (const entry of entries) {
     // Only entries still expected to reach the transport protect local cache
-    // coordinates; permanently exhausted entries are dead and must not pin
-    // pull forever. Recoverable failures remain sendable (even after many
-    // attempts) and are reset by requeueRecoverable on recovery triggers.
-    if (!isOutboxEntrySendable(entry)) continue;
+    // coordinates; permanently exhausted entries and expired final-attempt
+    // in-flight leases are dead and must not pin pull forever. Recoverable
+    // failures remain sendable (even after many attempts) and are reset by
+    // requeueRecoverable on recovery triggers.
+    if (!outbox.isSendable(entry)) continue;
     protectedCoordinates.add(
       coordinateKey(scope.accountDid, entry.collection, entry.recordKey)
     );

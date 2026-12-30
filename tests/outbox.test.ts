@@ -754,6 +754,21 @@ test('crash on the final allowed attempt is never listed ready or restarted in f
   });
   const inFlight = await outbox.markInFlight(aliceProd, entry.id, now);
   assert.equal(inFlight.attempts, 1);
+  assert.equal(
+    isOutboxEntrySendable(inFlight, now + 99, 1),
+    true,
+    'a live final-attempt lease is still in flight and sendable'
+  );
+  assert.equal(
+    isOutboxEntrySendable(inFlight, now + 100, 1),
+    false,
+    'an expired final-attempt in-flight lease is dead and not sendable'
+  );
+  assert.equal(
+    isOutboxEntrySendable({ ...inFlight, recoverable: true }, now + 100, 1),
+    true,
+    'recoverable entries stay sendable past maxAttempts'
+  );
 
   const afterCrash = new Outbox(options);
   const ready = await afterCrash.listReady(aliceProd, now + 100);

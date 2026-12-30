@@ -143,15 +143,28 @@ export function isOutboxEntryReady(
 
 /**
  * True while an outbox entry is still expected to reach the transport:
- * pending, in-flight, failed waiting for a retry, or a recoverable failure.
- * Permanently exhausted entries are dead and return false, so they neither
- * loop in the flusher nor pin pull protection at their coordinate.
+ * pending, a live in-flight attempt, failed waiting for a retry, or a
+ * recoverable failure. Permanently exhausted entries are dead and return
+ * false, and so does a non-recoverable entry whose final allowed attempt was
+ * interrupted by a crash and whose in-flight lease has expired (no longer
+ * ready, so it is only awaiting `recoverInFlight` to mark it exhausted). Dead
+ * entries neither loop in the flusher nor pin pull protection at their
+ * coordinate.
  */
 export function isOutboxEntrySendable(
-  entry: Pick<OutboxEntry, 'exhausted' | 'recoverable'>
+  entry: Pick<
+    OutboxEntry,
+    'status' | 'attempts' | 'inFlightUntil' | 'exhausted' | 'recoverable'
+  >,
+  now = Date.now(),
+  maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS
 ): boolean {
   if (entry.recoverable === true) return true;
-  return entry.exhausted !== true;
+  if (entry.exhausted === true) return false;
+  if (entry.attempts < maxAttempts) return true;
+  // Over the retry budget: only a live in-flight attempt may still succeed;
+  // an expired lease from the final attempt is permanently dead.
+  return entry.status === 'in_flight' && (entry.inFlightUntil ?? 0) > now;
 }
 
 /**
@@ -470,6 +483,21 @@ export class Outbox {
   async listReady(scope: SyncScope, now = this.clock()): Promise<OutboxEntry[]> {
     const entries = await this.list(scope);
     return entries.filter((entry) => isOutboxEntryReady(entry, now, this.maxAttempts));
+  }
+
+  /**
+   * True when `entry` can still reach the transport at `now` under this
+   * outbox's retry bound. Excludes permanently exhausted entries and expired
+   * final-attempt in-flight leases so they cannot pin pull protection.
+   */
+  isSendable(
+    entry: Pick<
+      OutboxEntry,
+      'status' | 'attempts' | 'inFlightUntil' | 'exhausted' | 'recoverable'
+    >,
+    now = this.clock()
+  ): boolean {
+    return isOutboxEntrySendable(entry, now, this.maxAttempts);
   }
 
   /** Transition a ready entry to in-flight and record the attempt start. */
