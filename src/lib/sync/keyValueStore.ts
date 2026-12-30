@@ -118,7 +118,10 @@ export class IndexedDbKeyValueStore implements KeyValueStore {
           return;
         }
         settled = true;
-        db.onversionchange = () => db.close();
+        db.onversionchange = () => {
+          db.close();
+          if (this.dbPromise === promise) this.dbPromise = null;
+        };
         resolve(db);
       };
       request.onerror = () => {
