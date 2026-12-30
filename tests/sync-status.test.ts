@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  LOCAL_ONLY_HOUSEHOLD_SYNC,
+  countPendingOutboxEntries,
+  describeHouseholdSyncStatus,
+  formatLastSync,
+  isHouseholdSyncSnapshot,
+  pendingOutboxLabel,
+  resolveHouseholdSyncRefresh,
+  type HouseholdSyncSnapshot
+} from '../src/lib/sync/status.ts';
+
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+
+type EntryShape = Parameters<typeof countPendingOutboxEntries>[0][number];
+
+function entry(overrides: Partial<EntryShape> = {}): EntryShape {
+  return {
+    status: 'pending',
+    attempts: 0,
+    inFlightUntil: undefined,
+    exhausted: false,
+    recoverable: false,
+    ...overrides
+  };
+}
+
+test('local-only is the inert default and needs no account', () => {
+  const view = describeHouseholdSyncStatus({ ...LOCAL_ONLY_HOUSEHOLD_SYNC }, NOW);
+  assert.equal(view.mode, 'local-only');
+  assert.equal(view.badge, 'Local-only');
+  assert.equal(view.tone, 'local');
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, false);
+  assert.equal(view.accountDid, null);
+  assert.equal(view.spaceUri, null);
+  assert.equal(view.lastSyncLabel, 'Not synced yet');
+  assert.equal(view.pendingLabel, '0 changes');
+  assert.match(view.detail, /No account is needed/);
+});
+
+test('local-only initial load failure surfaces a status issue while local pantry stays usable', () => {
+  const view = describeHouseholdSyncStatus(
+    { ...LOCAL_ONLY_HOUSEHOLD_SYNC, errorKind: 'unknown', error: 'Storage unavailable' },
+    NOW
+  );
+  assert.equal(view.mode, 'local-only');
+  assert.equal(view.badge, 'Sync issue');
+  assert.equal(view.tone, 'error');
+  assert.match(view.headline, /Couldn’t read household sync status/);
+  assert.match(view.detail, /pantry still works locally/i);
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, false);
+});
+
+test('signed-out falls back to local-only without a refresh action', () => {
+  const view = describeHouseholdSyncStatus(
+    { mode: 'signed-out', accountDid: null, spaceUri: null, pendingOutboxCount: 2 },
+    NOW
+  );
+  assert.equal(view.mode, 'signed-out');
+  assert.equal(view.badge, 'Local-only');
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, true);
+  assert.match(view.headline, /Signed out/);
+  assert.match(view.detail, /stay on this device/);
+});
+
+test('connected shared status exposes account, Space, last sync, pending count, and refresh', () => {
+  const view = describeHouseholdSyncStatus(
+    {
+      mode: 'shared',
+      online: true,
+      accountDid: 'did:plc:alice',
+      spaceUri: 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8',
+      lastSyncAt: NOW - 120_000,
+      pendingOutboxCount: 3
+    },
+    NOW
+  );
+  assert.equal(view.mode, 'shared');
+  assert.equal(view.badge, 'Connected');
+  assert.equal(view.tone, 'ok');
+  assert.equal(view.showRefresh, true);
+  assert.equal(view.canRefresh, true);
+  assert.equal(view.needsSignIn, false);
+  assert.equal(view.accountDid, 'did:plc:alice');
+  assert.equal(view.spaceUri, 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8');
+  assert.equal(view.lastSyncLabel, '2 min ago');
+  assert.equal(view.pendingLabel, '3 changes');
+});
+
+test('offline shared status keeps queued changes but disables refresh', () => {
+  for (const snapshot of [
+    { mode: 'shared', online: false, pendingOutboxCount: 2 } as HouseholdSyncSnapshot,
+    { mode: 'shared', online: true, errorKind: 'offline' } as HouseholdSyncSnapshot
+  ]) {
+    const view = describeHouseholdSyncStatus(snapshot, NOW);
+    assert.equal(view.badge, 'Offline');
+    assert.equal(view.tone, 'warn');
+    assert.equal(view.showRefresh, true);
+    assert.equal(view.canRefresh, false);
+    assert.match(view.detail, /queued on this device/);
+  }
+});
+
+test('in-flight refresh shows syncing state and disables the manual button', () => {
+  const view = describeHouseholdSyncStatus(
+    { mode: 'shared', online: true, busy: true, pendingOutboxCount: 1 },
+    NOW
+  );
+  assert.equal(view.badge, 'Syncing');
+  assert.equal(view.tone, 'busy');
+  assert.equal(view.showRefresh, true);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.pendingLabel, '1 change');
+});
+
+test('error kinds map to distinct non-color-only states that keep local data safe', () => {
+  const cases: Array<[HouseholdSyncSnapshot['errorKind'], string, RegExp]> = [
+    ['auth', 'Sign-in needed', /sign in again/i],
+    ['access', 'Access changed', /no longer be a member/i],
+    ['config', 'Setup issue', /local-only use is unaffected/i],
+    ['transient', 'Sync issue', /Couldn’t sync right now/i],
+    [undefined, 'Sync issue', /Couldn’t refresh household sync/i]
+  ];
+  for (const [errorKind, badge, copyPattern] of cases) {
+    const view = describeHouseholdSyncStatus(
+      {
+        mode: 'shared',
+        online: true,
+        errorKind,
+        error: errorKind === undefined ? 'Unexpected failure' : null
+      },
+      NOW
+    );
+    assert.equal(view.badge, badge);
+    assert.equal(view.tone, 'error');
+    assert.match(`${view.headline} ${view.detail}`, copyPattern);
+    assert.equal(view.showRefresh, true);
+    assert.equal(view.canRefresh, true);
+    assert.equal(view.needsSignIn, errorKind === 'auth');
+  }
+});
+
+test('void refresh reloads status without synthesizing success over failed or unchanged sync', () => {
+  const current: HouseholdSyncSnapshot = {
+    mode: 'shared',
+    online: true,
+    accountDid: 'did:plc:alice',
+    spaceUri: 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8',
+    lastSyncAt: NOW - 600_000,
+    pendingOutboxCount: 2,
+    errorKind: null,
+    error: null
+  };
+  const failedLoaded: HouseholdSyncSnapshot = {
+    ...current,
+    errorKind: 'transient',
+    error: 'Network down'
+  };
+  const afterFailed = resolveHouseholdSyncRefresh(current, undefined, failedLoaded);
+  assert.deepEqual(afterFailed, failedLoaded);
+  assert.equal(afterFailed.lastSyncAt, NOW - 600_000);
+  assert.equal(afterFailed.errorKind, 'transient');
+  assert.equal(afterFailed.error, 'Network down');
+
+  const unchangedLoaded: HouseholdSyncSnapshot = { ...current };
+  for (const refreshed of [undefined, null, false, true, 'ok', { ok: true }]) {
+    const afterUnchanged = resolveHouseholdSyncRefresh(current, refreshed, unchangedLoaded);
+    assert.deepEqual(afterUnchanged, unchangedLoaded);
+    assert.equal(afterUnchanged.lastSyncAt, NOW - 600_000);
+    assert.equal(afterUnchanged.errorKind, null);
+  }
+
+  const refreshedSnapshot: HouseholdSyncSnapshot = { ...current, lastSyncAt: NOW };
+  assert.deepEqual(
+    resolveHouseholdSyncRefresh(current, refreshedSnapshot, failedLoaded),
+    refreshedSnapshot
+  );
+
+  const failedCurrent: HouseholdSyncSnapshot = {
+    ...current,
+    lastSyncAt: null,
+    errorKind: 'unknown',
+    error: 'Could not load status'
+  };
+  const afterLoadFailure = resolveHouseholdSyncRefresh(failedCurrent, undefined, null);
+  assert.equal(afterLoadFailure.lastSyncAt, null);
+  assert.equal(afterLoadFailure.errorKind, 'unknown');
+  assert.equal(afterLoadFailure.error, 'Could not load status');
+  assert.equal(afterLoadFailure.busy, false);
+});
+
+test('snapshot guard rejects non-snapshot refresh values', () => {
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'shared' }), true);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'local-only' }), true);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'signed-out' }), true);
+  assert.equal(isHouseholdSyncSnapshot(null), false);
+  assert.equal(isHouseholdSyncSnapshot(true), false);
+  assert.equal(isHouseholdSyncSnapshot({ mode: 'other' }), false);
+});
+
+test('household sync UI keeps the refresh visible label accessible and shows sign-in on auth error', () => {
+  const source = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  const refreshButton =
+    source.match(/<button[^>]*class="secondary-btn full refresh-btn"[\s\S]*?<\/button>/)?.[0] ?? '';
+  const refreshTag = refreshButton.match(/<button[^>]*>/s)?.[0] ?? '';
+  assert.match(refreshButton, /Refresh now/);
+  assert.doesNotMatch(refreshTag, /aria-label=/);
+  assert.match(source, /view\.mode !== 'shared' \|\| view\.needsSignIn/);
+  assert.match(source, /view\.needsSignIn\s*\?\s*'Sign in again for household sync'/);
+});
+
+test('countPendingOutboxEntries counts sendable entries only', () => {
+  const entries: EntryShape[] = [
+    entry({ status: 'pending' }),
+    entry({ status: 'in_flight', attempts: 1, inFlightUntil: NOW + 5_000 }),
+    entry({ status: 'failed', attempts: 2, recoverable: true, exhausted: true }),
+    entry({ status: 'failed', attempts: 2, exhausted: false }),
+    entry({ status: 'failed', attempts: 5, exhausted: true }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW - 1 })
+  ];
+  assert.equal(countPendingOutboxEntries(entries, NOW), 4);
+  assert.equal(countPendingOutboxEntries([], NOW), 0);
+});
+
+test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
+  assert.equal(pendingOutboxLabel(0), '0 changes');
+  assert.equal(pendingOutboxLabel(1), '1 change');
+  assert.equal(pendingOutboxLabel(4), '4 changes');
+  assert.equal(pendingOutboxLabel(-3), '0 changes');
+  assert.equal(pendingOutboxLabel(Number.NaN), '0 changes');
+  assert.equal(pendingOutboxLabel(2.9), '2 changes');
+});
+
+test('formatLastSync handles missing, recent, and older timestamps deterministically', () => {
+  assert.equal(formatLastSync(null, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(undefined, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(0, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(NOW + 5_000, NOW), 'Just now');
+  assert.equal(formatLastSync(NOW - 10_000, NOW), 'Just now');
+  assert.equal(formatLastSync(NOW - 60_000, NOW), '1 min ago');
+  assert.equal(formatLastSync(NOW - 59 * 60_000, NOW), '59 min ago');
+  assert.equal(formatLastSync(NOW - 60 * 60_000, NOW), '1 hr ago');
+  assert.equal(formatLastSync(NOW - 23 * 60 * 60_000, NOW), '23 hr ago');
+  assert.equal(formatLastSync(NOW - 24 * 60 * 60_000, NOW), 'Yesterday');
+  assert.equal(formatLastSync(NOW - 3 * 24 * 60 * 60_000, NOW), '3 days ago');
+});
