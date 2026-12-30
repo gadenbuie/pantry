@@ -1,0 +1,29 @@
+{
+  "lexicon": 1,
+  "id": "xyz.grrrck.pantry.shoppingPick",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Explicit shopping-list selection for one item key. Nothing is auto-added from Low/Out status.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["itemKey", "selected", "timestamp"],
+        "properties": {
+          "itemKey": {
+            "type": "string",
+            "description": "Stable logical item key shared by household members."
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "timestamp": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Device timestamp in milliseconds used for deterministic pick ordering."
+          }
+        }
+      }
+    }
+  }
+}

@@ -16,6 +16,7 @@ Canon records the project's intent and rules and changes only with the operator'
 ## Design overviews
 
 - [Design overviews index](./overviews/index.md) — maintained explanations of the current system.
+- [AT Protocol shared pantry sync (planned)](./overviews/atproto-sync.md) — planned shared-sync contract for Space records, fold/undo, offline outbox, OAuth/invites, sync triggers, privacy, and exit; not yet built.
 
 ## Related context
 
