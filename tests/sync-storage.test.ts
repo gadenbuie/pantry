@@ -168,12 +168,16 @@ test('missing and corrupted JSON values resolve safely', async () => {
   assert.equal(await getJson(store, key), undefined);
 });
 
-function createFakeDatabase() {
-  const values = new Map<string, string>();
+function createFakeDatabase(values = new Map<string, string>()) {
+  let closed = false;
   const db = {
     objectStoreNames: { contains: () => true },
-    close: () => {},
+    close: () => {
+      closed = true;
+    },
+    onversionchange: null as (() => void) | null,
     transaction: () => {
+      if (closed) throw new DOMException('The database connection is closed', 'InvalidStateError');
       const store = {
         get: (key: string) => {
           const request: { result?: unknown; onsuccess?: () => void } = {};
@@ -277,6 +281,34 @@ test('IndexedDB adapter closes a connection that succeeds after a blocked open',
   await adapter.put('key', 'value');
   assert.equal(await adapter.get('key'), 'value');
   assert.equal(openCalls, 2);
+});
+
+test('IndexedDB adapter reopens after versionchange closes the connection', async () => {
+  const values = new Map<string, string>();
+  const connections: IDBDatabase[] = [];
+  const factory = {
+    open: () => {
+      const db = createFakeDatabase(values);
+      connections.push(db);
+      const request: { result?: IDBDatabase; onsuccess?: () => void } = {};
+      queueMicrotask(() => {
+        request.result = db;
+        request.onsuccess?.();
+      });
+      return request;
+    }
+  } as unknown as IDBFactory;
+
+  const adapter = new IndexedDbKeyValueStore({ factory });
+  await adapter.put('key', 'value');
+  assert.equal(connections.length, 1);
+
+  const first = connections[0] as IDBDatabase & { onversionchange: (() => void) | null };
+  assert.equal(typeof first.onversionchange, 'function');
+  first.onversionchange?.();
+
+  assert.equal(await adapter.get('key'), 'value');
+  assert.equal(connections.length, 2);
 });
 
 test('IndexedDB adapter is inert until used and reports an unavailable environment', async () => {
