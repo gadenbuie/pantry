@@ -6,7 +6,6 @@ description: Durable product trade-offs that guide choices; read before proposin
 # Product Principles
 
 1. **Scanning flow beats feature breadth:** protect the fast, camera-mounted Put away / Use loop above adding new surfaces or fields. Any new capability must not add decisions to the middle of scanning groceries away.
-2. **Shared truth across both spouses' phones:** a pantry count is only trustworthy if both partners see the same stock. Architectural changes should move toward live household sync and away from device-siloed state, without breaking offline tolerance or fast local feedback.
-3. **Household isolation by design, not retrofit:** start private to one household, but scope data, identity, and access rules cleanly around households so opening the app to other families never requires a painful rewrite or leaks one family's data to another.
-4. **Earned simplicity over configuration:** minimize decisions without removing control (quantity defaults to 1, clamp at 0 with Undo, filters when needed). Keep manual fallbacks and user-typed names safe.
-5. **Private and low-cost by default:** no mandatory third-party accounts or paid API keys for core scanning; favor Cloudflare free-tier primitives and Open Food Facts' keyless API, and only send barcode/product queries — not personal pantry history — to external lookup services.
+2. **Shared truth over device silos:** a pantry count is only trustworthy if everyone in the household sees the same stock. Prefer architecture that moves toward live household sync over per-device state, without giving up offline tolerance or fast local feedback.
+3. **Earned simplicity over configuration:** minimize decisions without removing control—default quantities to 1, clamp at 0 with Undo, reveal filters when needed—and preserve user-typed names when later lookup adds details.
+4. **Private and low-cost before convenience:** prefer keyless, free-tier, and local-first options such as Cloudflare's free tier and Open Food Facts' keyless API over paid or account-bound alternatives. Hard account and external-query limits live in [invariants.md](./invariants.md).
