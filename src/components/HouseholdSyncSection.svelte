@@ -63,11 +63,15 @@
    * inert placeholder and no OAuth or Space calls happen.
    */
   export let authService: AuthSessionService | null = null;
+  /** Resolves once launch OAuth callback/restore handling settles. */
+  export let authReady: Promise<unknown> | null = null;
   /** Open state for the member join flow; bindable for parent-controlled mounts. */
   export let joinOpen = false;
   export let joinInviteHref: string | null = null;
   export let joinCheckApproval: JoinApprovalCheck | null = null;
   export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  /** Notifies the parent when the one-shot join flow closes/toggles off. */
+  export let onJoinClosed: (() => void) | null = null;
   /**
    * Optional seed/merge choice wiring mounted after Space creation or join
    * approval. With no seedService/local items the dialog stays an inert
@@ -308,6 +312,11 @@
   async function handleLeft(): Promise<void> {
     if (service) await reload();
   }
+
+  function setJoinOpen(open: boolean): void {
+    if (!open && joinOpen && onJoinClosed) onJoinClosed();
+    joinOpen = open;
+  }
 </script>
 
 <section class="household-sync" aria-labelledby="household-sync-title">
@@ -502,7 +511,7 @@
     <button
       type="button"
       class="secondary-btn full join-btn"
-      on:click={() => (joinOpen = !joinOpen)}
+      on:click={() => setJoinOpen(!joinOpen)}
       disabled={!canJoin}
       aria-expanded={canJoin ? joinOpen : undefined}
       aria-controls={canJoin && joinOpen ? 'household-join-flow' : undefined}
@@ -576,13 +585,14 @@
       <div id="household-join-flow">
         <JoinSpaceFlow
           {authService}
+          {authReady}
           {spaceService}
           inviteHref={joinInviteHref}
           baseUrl={inviteBaseUrl}
           online={spaceOnline}
           checkApproval={joinCheckApproval}
           onApproved={handleJoinApproved}
-          onClose={() => (joinOpen = false)}
+          onClose={() => setJoinOpen(false)}
         />
       </div>
     {/if}

@@ -1,7 +1,7 @@
 import { PANTRY_APP_URL } from './config.ts';
 import { PANTRY_SPACE_NSID } from '../shared/records.ts';
 import { isSpaceError, parseSpaceUri, type SpaceAgentLike, type SpaceMember } from './space.ts';
-import { normalizeAuthError } from './oauth.ts';
+import { normalizeAuthError, type AuthSessionService } from './oauth.ts';
 
 /**
  * Pure household invite-link and authority-flow helpers. No browser globals,
@@ -506,6 +506,49 @@ export function describeJoinSignInError(
         retryable: true,
         fallbackLocal: true
       };
+  }
+}
+
+export interface JoinAuthInitInput {
+  authService: AuthSessionService;
+  /**
+   * Resolves when launch auth handling settles. Waiting avoids racing the
+   * launch OAuth callback with `initialize()` and ensures the re-check sees
+   * the callback-established session.
+   */
+  authReady?: Promise<unknown> | null;
+  online?: boolean | null;
+}
+
+export type JoinAuthInitOutcome =
+  | { status: 'signed-in'; did: string }
+  | { status: 'signed-out' }
+  | { status: 'missing-scope' }
+  | { status: 'error'; error: JoinFlowErrorView };
+
+/**
+ * Re-check the join flow's auth session after launch auth settles. Awaits the
+ * launch readiness promise (if any) before calling `initialize()` so an OAuth
+ * callback cannot race an early signed-out initialize result.
+ */
+export async function resolveJoinAuth(input: JoinAuthInitInput): Promise<JoinAuthInitOutcome> {
+  if (input.authReady) {
+    try {
+      await input.authReady;
+    } catch {
+      // Launch auth errors are normalized into launch state; initialize still re-checks.
+    }
+  }
+  try {
+    const result = await input.authService.initialize();
+    if (result.status !== 'signed-in') return { status: 'signed-out' };
+    if (!result.session.hasPantryScope) return { status: 'missing-scope' };
+    return { status: 'signed-in', did: result.session.did };
+  } catch (error) {
+    return {
+      status: 'error',
+      error: describeJoinSignInError(error, { online: input.online })
+    };
   }
 }
 

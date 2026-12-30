@@ -12,6 +12,7 @@
     formatJoinShareBackText,
     isJoinApprovalResult,
     parseInviteLocation,
+    resolveJoinAuth,
     shouldRecallPendingInvite,
     type JoinApprovalCheck,
     type JoinApprovalContext,
@@ -32,6 +33,8 @@
    * the network, local pantry data, or URL state.
    */
   export let authService: AuthSessionService | null = null;
+  /** Resolves once launch OAuth callback/restore handling settles. */
+  export let authReady: Promise<unknown> | null = null;
   export let spaceService: SpaceService | null = null;
   export let agent: SpaceAgentLike | null = null;
   /** Deep link or invite link to open (falls back to the current page URL). */
@@ -58,6 +61,8 @@
   let pageOrigin: string | null = null;
   let lastInviteHref: string | null = null;
   let lastAuthService: AuthSessionService | null = null;
+  let lastAuthReady: Promise<unknown> | null = null;
+  let authEpoch = 0;
 
   let invite: PantryInvite | null = null;
   let inviteInput = '';
@@ -115,6 +120,7 @@
 
   $: if (mounted && authService !== lastAuthService) {
     lastAuthService = authService;
+    authEpoch += 1;
     authStatus = 'idle';
     sessionDid = null;
     authErrorView = null;
@@ -122,6 +128,11 @@
     approvalError = null;
     approvalCheckedFor = null;
     void initAuth();
+  }
+
+  $: if (mounted && authReady !== lastAuthReady) {
+    lastAuthReady = authReady;
+    if (authReady && authStatus !== 'checking') void initAuth();
   }
 
   $: if (
@@ -184,6 +195,7 @@
       recallPendingInvite();
     }
     lastAuthService = authService;
+    lastAuthReady = authReady;
     void initAuth();
 
     return () => {
@@ -320,37 +332,37 @@
 
   async function initAuth(): Promise<void> {
     if (!authService || authStatus === 'checking') return;
+    const epoch = ++authEpoch;
     authStatus = 'checking';
     authErrorView = null;
-    try {
-      const result = await authService.initialize();
-      if (destroyed) return;
-      if (result.status === 'signed-in') {
-        if (!result.session.hasPantryScope) {
-          sessionDid = null;
-          authStatus = 'signed-out';
-          authErrorView = {
-            kind: 'config',
-            message:
-              'Sign-in completed without the Pantry household Space permission. Local-only mode is unchanged and works with no account; sign in again to retry.',
-            retryable: true,
-            fallbackLocal: true
-          };
-          return;
-        }
-        sessionDid = result.session.did;
-        authStatus = 'signed-in';
-        authErrorView = null;
-        resetApproval();
-      } else {
-        sessionDid = null;
-        authStatus = 'signed-out';
-      }
-    } catch (error) {
-      if (destroyed) return;
+    const outcome = await resolveJoinAuth({
+      authService,
+      authReady,
+      online: effectiveOnline
+    });
+    if (destroyed || epoch !== authEpoch) return;
+    if (outcome.status === 'signed-in') {
+      sessionDid = outcome.did;
+      authStatus = 'signed-in';
+      authErrorView = null;
+      resetApproval();
+    } else if (outcome.status === 'missing-scope') {
       sessionDid = null;
       authStatus = 'signed-out';
-      authErrorView = describeJoinSignInError(error, { online: effectiveOnline });
+      authErrorView = {
+        kind: 'config',
+        message:
+          'Sign-in completed without the Pantry household Space permission. Local-only mode is unchanged and works with no account; sign in again to retry.',
+        retryable: true,
+        fallbackLocal: true
+      };
+    } else if (outcome.status === 'error') {
+      sessionDid = null;
+      authStatus = 'signed-out';
+      authErrorView = outcome.error;
+    } else {
+      sessionDid = null;
+      authStatus = 'signed-out';
     }
   }
 

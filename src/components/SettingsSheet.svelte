@@ -44,10 +44,12 @@
   export let onMembersChanged: (() => void | Promise<void>) | null = null;
   // Optional member join flow wiring; absent props keep the join trigger inert.
   export let authService: AuthSessionService | null = null;
+  export let authReady: Promise<unknown> | null = null;
   export let joinOpen = false;
   export let joinInviteHref: string | null = null;
   export let joinCheckApproval: JoinApprovalCheck | null = null;
   export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  export let onJoinClosed: (() => void) | null = null;
   // Optional seed/merge choice wiring; absent service leaves the dialog inert.
   export let seedService: SeedChoiceService | null = null;
   export let seedLocalItems: SeedSource | null = null;
@@ -179,10 +181,12 @@
     {onSpaceCreated}
     {onMembersChanged}
     {authService}
+    {authReady}
     bind:joinOpen
     {joinInviteHref}
     {joinCheckApproval}
     {onJoinApproved}
+    {onJoinClosed}
     {seedService}
     seedLocalItems={seedLocalItems ?? $pantry}
     {seedOnline}

@@ -1,6 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { planStartupInvite } from './lib/appStartup.ts';
+  import {
+    closeSettingsUiState,
+    consumeJoinInviteUiState,
+    launchStartupInvite,
+    openSettingsUiState,
+    openStartupInviteUiState,
+    setJoinOpenUiState,
+    type StartupInviteUiState
+  } from './lib/appStartup.ts';
   import { createAppWiring } from './lib/appWiring.ts';
   import { activePantry } from './lib/store';
   import { activeRepository } from './lib/repository/activeRepository';
@@ -51,6 +59,7 @@
   let manualKey = 0;
 
   let launchAuthHandle: LaunchAuthHandle | null = null;
+  let launchAuthReady: Promise<unknown> | null = null;
   let authState: LaunchAuthState = {
     phase: 'local-only',
     source: null,
@@ -93,6 +102,24 @@
     authState.session?.did ??
     authState.did;
 
+  function currentInviteUiState(): StartupInviteUiState {
+    return { settingsOpen, joinOpen, joinInviteHref };
+  }
+
+  function applyInviteUiState(next: StartupInviteUiState): void {
+    settingsOpen = next.settingsOpen;
+    joinOpen = next.joinOpen;
+    joinInviteHref = next.joinInviteHref;
+  }
+
+  function closeSettings(): void {
+    applyInviteUiState(closeSettingsUiState(currentInviteUiState()));
+  }
+
+  function handleJoinClosed(): void {
+    applyInviteUiState(setJoinOpenUiState(currentInviteUiState(), false));
+  }
+
   function ensureSettingsServices(): AuthSessionService {
     if (!authService) {
       const handle = launchAuthHandle ?? getAppLaunchAuth() ?? startAppLaunchAuth();
@@ -113,28 +140,21 @@
   });
 
   onMount(() => {
+    const initialHref = typeof window !== 'undefined' ? window.location.href : null;
     const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
     launchAuthHandle = handle;
-    const invitePlan = planStartupInvite();
-    if (invitePlan.cleanedUrl && typeof window !== 'undefined') {
-      try {
-        window.history.replaceState(null, '', invitePlan.cleanedUrl);
-      } catch {
-        // URL cleanup is best-effort; the join flow still receives the href prop.
+    launchAuthReady = handle.ready;
+    launchStartupInvite({
+      locationHref: initialHref,
+      handle,
+      replaceUrl: (url) => {
+        if (typeof window !== 'undefined') window.history.replaceState(null, '', url);
+      },
+      open: (plan) => {
+        ensureSettingsServices();
+        applyInviteUiState(openStartupInviteUiState(currentInviteUiState(), plan));
       }
-    }
-    const openStartupInvite = () => {
-      if (!invitePlan.openSettings) return;
-      ensureSettingsServices();
-      settingsOpen = true;
-      joinOpen = invitePlan.openJoin;
-      joinInviteHref = invitePlan.joinInviteHref;
-    };
-    if (invitePlan.openSettings && invitePlan.deferUntilAuthSettled) {
-      void handle.ready.finally(openStartupInvite);
-    } else {
-      openStartupInvite();
-    }
+    });
     appSyncTriggers = createAppSyncTriggers({
       repository: activeRepository,
       createRuntime: ({ scope, repository }) => {
@@ -184,12 +204,12 @@
 
   function openSettings() {
     ensureSettingsServices();
-    settingsOpen = true;
+    applyInviteUiState(openSettingsUiState(currentInviteUiState()));
   }
 
   function startScan(mode: ScanMode) {
     selectedItemId = null;
-    settingsOpen = false;
+    closeSettings();
     shopMenuOpen = false;
     manualAdd = { open: false, name: '' };
     scanMode = mode;
@@ -234,6 +254,7 @@
   }
 
   async function handleJoinApproved(context: JoinApprovalContext) {
+    applyInviteUiState(consumeJoinInviteUiState(currentInviteUiState()));
     await appWiring.onJoinApproved(context);
   }
 
@@ -378,9 +399,9 @@
 
 {#if settingsOpen}
   <SettingsSheet
-    onClose={() => (settingsOpen = false)}
+    onClose={closeSettings}
     onOpenInsights={() => {
-      settingsOpen = false;
+      closeSettings();
       pickingShopping = false;
       view = 'insights';
       window.scrollTo({ top: 0 });
@@ -395,8 +416,10 @@
     {spaceAgent}
     spaceUri={sharedSpaceUri}
     {authService}
+    authReady={launchAuthReady}
     onSpaceCreated={handleSpaceCreated}
     onJoinApproved={handleJoinApproved}
+    onJoinClosed={handleJoinClosed}
     onMembersChanged={async () => {
       await activeRepository.refresh();
     }}
