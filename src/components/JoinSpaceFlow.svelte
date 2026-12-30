@@ -21,6 +21,7 @@
     isJoinApprovalResult,
     parseInviteLocation,
     resolveJoinAuth,
+    checkJoinApprovalMembership,
     shouldRecallPendingInvite,
     type JoinApprovalCheck,
     type JoinApprovalContext,
@@ -522,13 +523,12 @@
         result = raw;
       } else if (service && checkAgent) {
         authorityReconnect = false;
-        const writers = await service.listWriters(checkAgent, currentInvite.spaceUri);
-        const own = Array.isArray(writers)
-          ? writers.find((writer) => writer && writer.did === currentDid)
-          : undefined;
-        if (own && own.status === 'active') result = { status: 'approved' };
-        else if (own && own.status === 'removed') result = { status: 'revoked' };
-        else result = { status: 'pending' };
+        result = await checkJoinApprovalMembership(
+          service,
+          checkAgent,
+          currentInvite,
+          currentDid
+        );
       }
       if (destroyed || invite !== currentInvite || sessionDid !== currentDid) return;
       if (!result) result = { status: 'pending' };

@@ -5,6 +5,7 @@ import {
   INVITE_KIND,
   INVITE_QUERY_PARAM,
   INVITE_VERSION,
+  checkJoinApprovalMembership,
   createInviteLink,
   createPantryInvite,
   decodeInviteToken,
@@ -42,7 +43,7 @@ import {
   planStartupInvite,
   setJoinOpenUiState
 } from '../src/lib/appStartup.ts';
-import { SpaceError, type SpaceMember } from '../src/lib/atproto/space.ts';
+import { SpaceError, type SpaceAgentLike, type SpaceMember, type SpaceWriter } from '../src/lib/atproto/space.ts';
 
 const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
@@ -652,6 +653,80 @@ test('describeJoinApprovalStatus covers pending, approved, rejected, expired, an
   assert.match(revoked.detail, /local pantry/i);
 });
 
+test('checkJoinApprovalMembership treats Space read access as approval even without a writer entry', async () => {
+  const invite = createPantryInvite(SPACE_URI)!;
+  const agent = { did: BOB, fetchHandler: async () => new Response() } as SpaceAgentLike;
+  const calls: Array<{ did: string; spaceUri: string }> = [];
+  const serviceWith = (
+    outcome: SpaceWriter[] | (() => never)
+  ): Pick<{ listWriters: (a: SpaceAgentLike, uri: string) => Promise<SpaceWriter[]> }, 'listWriters'> => ({
+    listWriters: async (a, uri) => {
+      calls.push({ did: a.did, spaceUri: uri });
+      if (typeof outcome === 'function') return outcome();
+      return outcome;
+    }
+  });
+
+  const authorityWriter: SpaceWriter = {
+    did: ALICE,
+    status: 'active',
+    spaceRev: '3j2k4l5m6n7ob',
+    repoRev: '3j2k4l5m6n7oc'
+  };
+  const ownWriter: SpaceWriter = {
+    did: BOB,
+    status: 'active',
+    spaceRev: '3j2k4l5m6n7od',
+    repoRev: '3j2k4l5m6n7oe'
+  };
+  const removedWriter: SpaceWriter = { did: BOB, status: 'removed', spaceRev: '3j2k4l5m6n7of' };
+
+  assert.deepEqual(
+    await checkJoinApprovalMembership(serviceWith([authorityWriter]), agent, invite, BOB),
+    { status: 'approved' },
+    'approved member absent from writer set is still approved after read access succeeds'
+  );
+  assert.deepEqual(
+    await checkJoinApprovalMembership(serviceWith([]), agent, invite, BOB),
+    { status: 'approved' },
+    'empty writer set still means read access was granted'
+  );
+  assert.deepEqual(
+    await checkJoinApprovalMembership(serviceWith([authorityWriter, ownWriter]), agent, invite, BOB),
+    { status: 'approved' }
+  );
+  assert.deepEqual(
+    await checkJoinApprovalMembership(serviceWith([removedWriter]), agent, invite, BOB),
+    { status: 'revoked' }
+  );
+  assert.deepEqual(calls.at(-1), { did: BOB, spaceUri: SPACE_URI });
+
+  for (const refused of [
+    new SpaceError({ kind: 'permanent', code: 'SpaceNotFound', message: 'not found' }),
+    new SpaceError({ kind: 'permanent', code: 'NotAuthorized', message: 'not authorized' }),
+    new SpaceError({ kind: 'authority', code: 'NotAuthorized', message: 'not authorized' }),
+    new SpaceError({ kind: 'authority', code: 'AccountNotAuthorized', message: 'refused' })
+  ]) {
+    assert.deepEqual(
+      await checkJoinApprovalMembership(serviceWith(() => { throw refused; }), agent, invite, BOB),
+      { status: 'pending' },
+      `refused read (${refused.kind}:${refused.code}) waits for approval`
+    );
+  }
+
+  for (const fatal of [
+    new SpaceError({ kind: 'permanent', code: 'SpaceDeleted', message: 'deleted' }),
+    new SpaceError({ kind: 'transient', code: 'http_503', message: 'down' }),
+    new SpaceError({ kind: 'auth', code: 'AuthenticationRequired', message: 'sign in' })
+  ]) {
+    await assert.rejects(
+      () => checkJoinApprovalMembership(serviceWith(() => { throw fatal; }), agent, invite, BOB),
+      fatal,
+      `non-refusal error ${fatal.kind}:${fatal.code} still surfaces`
+    );
+  }
+});
+
 test('stale pending invite does not override an explicitly invalid invite link', () => {
   const link = createInviteLink(SPACE_URI)!;
   const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
@@ -722,7 +797,12 @@ test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows D
   assert.match(source, /PENDING_INVITE_SESSION_KEY/);
   assert.match(source, /encodeInviteToken\(current\.spaceUri\)/);
   assert.match(source, /decodeInviteToken\(token\)/);
-  assert.match(source, /listWriters\(checkAgent, currentInvite\.spaceUri\)/);
+  assert.match(source, /checkJoinApprovalMembership\(/);
+  assert.doesNotMatch(
+    source,
+    /listWriters\(checkAgent, currentInvite\.spaceUri\)/,
+    'member approval must not require the member DID in the writer set'
+  );
   assert.match(source, /isJoinApprovalResult/);
   assert.match(source, /formatJoinShareBackText\(invite, sessionDid\)/);
   assert.match(source, /describeAppContainer/);
@@ -772,7 +852,7 @@ test('JoinSpaceFlow treats the signed-in Space authority as owner reconnect inst
   assert.match(
     source,
     /const isAuthority = currentDid === currentInvite\.authority;[\s\S]*?if \(isAuthority\)[\s\S]*?authorityReconnect = true;[\s\S]*?status: 'approved'[\s\S]*?else if \(checker\)[\s\S]*?else if \(service && checkAgent\)/,
-    'authority check runs before writer-set pending checks'
+    'authority check runs before the member read-access approval probe'
   );
   assert.match(source, /You’re the household authority/);
   assert.match(source, /Reconnecting this device to it now/);

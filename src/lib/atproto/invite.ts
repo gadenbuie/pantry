@@ -1,6 +1,12 @@
 import { PANTRY_APP_URL } from './config.ts';
 import { PANTRY_SPACE_NSID } from '../shared/records.ts';
-import { isSpaceError, parseSpaceUri, type SpaceAgentLike, type SpaceMember } from './space.ts';
+import {
+  isSpaceError,
+  parseSpaceUri,
+  type SpaceAgentLike,
+  type SpaceMember,
+  type SpaceService
+} from './space.ts';
 import { normalizeAuthError, type AuthSessionService } from './oauth.ts';
 
 /**
@@ -416,6 +422,61 @@ export function describeJoinApprovalStatus(
           'The authority removed this member DID from the household Space. Ask them to approve it again, or keep using your local pantry.',
         canRefresh: true
       };
+  }
+}
+
+const JOIN_PENDING_ACCESS_CODES = new Set([
+  'SpaceNotFound',
+  'NotAuthorized',
+  'AccountNotAuthorized',
+  'MemberNotFound',
+  'NotAMember'
+]);
+
+/**
+ * A refused Space read from a member who is not on the private member list is
+ * reported as pending approval, not revoked/expired: the Space host refuses
+ * credential minting before the authority approves the DID. `atproto-pds`
+ * answers with `SpaceNotFound` (or `NotAuthorized`) to avoid revealing the
+ * Space, so both codes are treated as "still waiting for approval".
+ */
+export function isPendingJoinAccessError(error: unknown): boolean {
+  if (!isSpaceError(error)) return false;
+  if (error.kind === 'authority') return true;
+  return (
+    error.kind === 'permanent' &&
+    error.code !== undefined &&
+    JOIN_PENDING_ACCESS_CODES.has(error.code)
+  );
+}
+
+/**
+ * Resolve a joining member's approval from their own access to the Space.
+ *
+ * Reading the writer set requires a Space credential, which the host only
+ * mints for readers (the authority, approved members with read access, or a
+ * public Space). A successful read therefore means the member is approved even
+ * when their own DID is absent from the writer set: the writer set lists repos
+ * that have written, not the member list, so a newly approved member who has
+ * not written anything yet is still approved. An explicit `removed` entry for
+ * the member stays revoked; a refused read means pending approval.
+ */
+export async function checkJoinApprovalMembership(
+  service: Pick<SpaceService, 'listWriters'>,
+  agent: SpaceAgentLike,
+  invite: PantryInvite,
+  did: string
+): Promise<JoinApprovalResult> {
+  try {
+    const writers = await service.listWriters(agent, invite.spaceUri);
+    const own = Array.isArray(writers)
+      ? writers.find((writer) => writer && writer.did === did)
+      : undefined;
+    if (own && own.status === 'removed') return { status: 'revoked' };
+    return { status: 'approved' };
+  } catch (error) {
+    if (isPendingJoinAccessError(error)) return { status: 'pending' };
+    throw error;
   }
 }
 
