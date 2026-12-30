@@ -44,6 +44,20 @@ test('install copy is platform-specific and explains saving before signing in', 
   assert.match(android.detail, /browser menu/);
   assert.match(android.detail, /Install app or Add to Home screen/i);
   assert.match(android.detail, /sign in there/i);
+
+  const iosInvite = installPromptCopy('ios', 'invite');
+  assert.equal(iosInvite.title, 'Save Pantry first, then paste this invite');
+  assert.match(iosInvite.detail, /Copy this invite link/);
+  assert.match(iosInvite.detail, /Add to Home Screen/);
+  assert.match(iosInvite.detail, /Join a household Space/);
+  assert.match(iosInvite.detail, /paste the link/i);
+
+  const androidInvite = installPromptCopy('android', 'invite');
+  assert.equal(androidInvite.title, 'Install Pantry first, then paste this invite');
+  assert.match(androidInvite.detail, /Copy this invite link/);
+  assert.match(androidInvite.detail, /Install app or Add to Home screen/);
+  assert.match(androidInvite.detail, /Join a household Space/);
+  assert.match(androidInvite.detail, /paste the link/i);
 });
 
 test('resolveInstallPrompt hides on standalone, signed-in, dismissed, and desktop', () => {
@@ -53,6 +67,7 @@ test('resolveInstallPrompt hides on standalone, signed-in, dismissed, and deskto
   assert.equal(resolveInstallPrompt({ ...base, signedIn: true }), null);
   assert.equal(resolveInstallPrompt({ ...base, dismissed: true }), null);
   assert.equal(resolveInstallPrompt({ userAgent: DESKTOP_UA, platform: 'MacIntel' }), null);
+  assert.equal(resolveInstallPrompt(base, 'invite')?.title, 'Save Pantry first, then paste this invite');
   assert.equal(
     resolveInstallPrompt({ userAgent: ANDROID_UA, platform: 'Linux armv8l' })?.platform,
     'android'
@@ -72,19 +87,56 @@ test('PantryView shows a dismissible borderless install card only before sign-in
     new URL('../src/views/PantryView.svelte', import.meta.url),
     'utf8'
   );
+  const card = readFileSync(
+    new URL('../src/components/InstallPromptCard.svelte', import.meta.url),
+    'utf8'
+  );
   assert.match(source, /import \{[\s\S]*?resolveInstallPrompt,[\s\S]*?\} from '\.\.\/lib\/installPrompt'/);
+  assert.match(source, /import InstallPromptCard from '\.\.\/components\/InstallPromptCard\.svelte'/);
   assert.match(source, /export let signedIn = false;/);
-  assert.match(source, /\$: showInstallPrompt = Boolean\(installPrompt && !signedIn\);/);
-  assert.match(source, /class="install-card"/);
-  assert.match(source, /aria-label="Save Pantry to your Home Screen"/);
-  assert.match(source, /aria-label="Dismiss save-to-home-screen tip"/);
+  assert.match(
+    source,
+    /\$: showInstallPrompt = Boolean\([\s\S]*?installPrompt &&[\s\S]*?!signedIn &&[\s\S]*?allCount === 0 &&[\s\S]*?queueCount === 0 &&[\s\S]*?listCount === 0[\s\S]*?\)/
+  );
+  assert.match(source, /<InstallPromptCard[\s\S]*?onDismiss=\{dismissInstallPrompt\}[\s\S]*?\/>/);
   assert.match(source, /localStorage\.getItem\(STORAGE_KEYS\.installPromptDismissed\)/);
   assert.match(source, /localStorage\.setItem\(STORAGE_KEYS\.installPromptDismissed, '1'\)/);
   assert.match(source, /matchMedia\('\(display-mode: standalone\)'\)/);
-  assert.match(source, /\.install-card \{[^}]*border: 0;/);
-  assert.match(source, /\.install-dismiss \{[^}]*min-height: 44px;/);
-  assert.doesNotMatch(source, /\.install-card \{[^}]*border:\s*1px/);
+  assert.match(card, /class="install-card"/);
+  assert.match(card, /aria-label="Save Pantry to your Home Screen"/);
+  assert.match(card, /aria-label=\{dismissAriaLabel\}/);
+  assert.match(card, /\.install-card \{[\s\S]*?border: 0;/);
+  assert.match(card, /\.install-dismiss \{[\s\S]*?min-height: 44px;/);
+  assert.doesNotMatch(card, /\.install-card \{[^}]*border:\s*1px/);
+  assert.match(card, /{#if onCopy}/);
+  assert.match(card, /class="secondary-btn install-copy-btn"/);
+  assert.match(card, /{#if copyStatus}[\s\S]*?role="status"/);
+  assert.match(card, /{#if copyError}[\s\S]*?role="alert"/);
+  assert.match(card, /{#if onDismiss && dismissText}/);
 
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(app, /signedIn=\{authState\.phase === 'signed-in'\}/);
+});
+
+test('JoinSpaceFlow uses a distinct invite install card with Copy invite link and paste guidance', () => {
+  const source = readFileSync(
+    new URL('../src/components/JoinSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /import InstallPromptCard from '\.\/InstallPromptCard\.svelte'/);
+  assert.match(source, /detectInstallPlatform,/);
+  assert.match(source, /installPromptCopy,/);
+  assert.match(source, /createInviteLink,/);
+  assert.match(source, /\$: inviteInstallPrompt =[\s\S]*?invite && !standalone && installPlatform && !inviteInstallDismissed[\s\S]*?installPromptCopy\(installPlatform, 'invite'\)/);
+  assert.match(
+    source,
+    /<InstallPromptCard[\s\S]*?title=\{inviteInstallPrompt\.title\}[\s\S]*?detail=\{inviteInstallPrompt\.detail\}[\s\S]*?copyLabel="Copy invite link"[\s\S]*?onCopy=\{handleCopyInviteLink\}[\s\S]*?copyStatus=\{inviteCopyStatus\}[\s\S]*?copyError=\{inviteCopyError\}[\s\S]*?dismissText="Continue in browser"[\s\S]*?onDismiss=\{dismissInviteInstallPrompt\}/
+  );
+  const copyHandler =
+    source.match(/async function handleCopyInviteLink\(\): Promise<void> \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(copyHandler);
+  assert.match(copyHandler, /createInviteLink\(invite\.spaceUri, inviteOptions\(\)\)/);
+  assert.match(copyHandler, /await writeClipboard\(link\)/);
+  assert.match(copyHandler, /Invite link copied\. Install Pantry, open the Home Screen icon, then paste it under Join a household Space\./);
+  assert.match(copyHandler, /Couldn’t copy automatically\./);
 });

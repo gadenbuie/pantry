@@ -1,8 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import InstallPromptCard from './InstallPromptCard.svelte';
+  import {
+    detectInstallPlatform,
+    installPromptCopy,
+    type InstallPromptCopy,
+    type InstallPromptPlatform
+  } from '../lib/installPrompt.ts';
   import {
     PENDING_INVITE_SESSION_KEY,
+    createInviteLink,
     decodeInviteToken,
     describeAppContainer,
     describeJoinApprovalStatus,
@@ -81,6 +89,10 @@
   let approvalMessage: string | null = null;
   let approvalCheckedFor: string | null = null;
   let authorityReconnect = false;
+  let installPlatform: InstallPromptPlatform | null = null;
+  let inviteInstallDismissed = false;
+  let inviteCopyStatus: string | null = null;
+  let inviteCopyError: string | null = null;
 
   let didInput: HTMLInputElement | undefined;
   let copyStatus: string | null = null;
@@ -104,6 +116,10 @@
     typeof share === 'function' ||
     (typeof navigator !== 'undefined' && typeof navigator.share === 'function');
   $: inviteAuthority = Boolean(signedIn && sessionDid && invite && invite.authority === sessionDid);
+  $: inviteInstallPrompt =
+    invite && !standalone && installPlatform && !inviteInstallDismissed
+      ? installPromptCopy(installPlatform, 'invite')
+      : null;
   $: canCheckApproval = Boolean(
     signedIn && invite && (inviteAuthority || checkApproval || (spaceService && resolvedAgent))
   );
@@ -154,6 +170,14 @@
     browserOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     pageOrigin = typeof window !== 'undefined' ? window.location.origin : null;
     standalone = detectStandalone();
+    installPlatform = detectInstallPlatform({
+      userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent,
+      platform:
+        typeof navigator === 'undefined'
+          ? ''
+          : (navigator as Navigator & { platform?: string }).platform ?? '',
+      maxTouchPoints: typeof navigator === 'undefined' ? 0 : navigator.maxTouchPoints
+    });
     const handleOnline = () => {
       browserOnline = true;
     };
@@ -330,7 +354,36 @@
     inviteInput = '';
     inviteError = null;
     manualEntry = true;
+    inviteCopyStatus = null;
+    inviteCopyError = null;
     resetApproval();
+  }
+
+  function dismissInviteInstallPrompt(): void {
+    inviteInstallDismissed = true;
+  }
+
+  async function handleCopyInviteLink(): Promise<void> {
+    if (!invite) return;
+    inviteCopyStatus = null;
+    inviteCopyError = null;
+    const link = createInviteLink(invite.spaceUri, inviteOptions());
+    if (!link) {
+      inviteCopyError = 'Couldn’t build the invite link. Ask the authority to share it again.';
+      return;
+    }
+    try {
+      await writeClipboard(link);
+      if (!destroyed) {
+        inviteCopyStatus =
+          'Invite link copied. Install Pantry, open the Home Screen icon, then paste it under Join a household Space.';
+      }
+    } catch {
+      if (!destroyed) {
+        inviteCopyError =
+          'Couldn’t copy automatically. Copy the link from the address bar or share it to yourself, then paste it in the installed app.';
+      }
+    }
   }
 
   async function initAuth(): Promise<void> {
@@ -636,6 +689,19 @@
         <Icon name="clock" size={16} />
         Offline — you can still open the invite and see your DID. Sign-in and approval checks wait for a connection.
       </p>
+    {/if}
+
+    {#if inviteInstallPrompt}
+      <InstallPromptCard
+        title={inviteInstallPrompt.title}
+        detail={inviteInstallPrompt.detail}
+        copyLabel="Copy invite link"
+        onCopy={handleCopyInviteLink}
+        copyStatus={inviteCopyStatus}
+        copyError={inviteCopyError}
+        dismissText="Continue in browser"
+        onDismiss={dismissInviteInstallPrompt}
+      />
     {/if}
 
     {#if invite}

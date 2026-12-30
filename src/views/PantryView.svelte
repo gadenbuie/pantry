@@ -15,6 +15,7 @@
   import ItemImage from '../components/ItemImage.svelte';
   import QueueReviewSheet from '../components/QueueReviewSheet.svelte';
   import ShoppingListSheet from '../components/ShoppingListSheet.svelte';
+  import InstallPromptCard from '../components/InstallPromptCard.svelte';
 
   export let onStartScan: (mode: ScanMode) => void;
   export let onManualAdd: (initialName?: string) => void;
@@ -34,7 +35,6 @@
   let stickySentinel: HTMLDivElement;
   let stickyControlsActive = false;
   let installPrompt: InstallPromptCopy | null = null;
-  $: showInstallPrompt = Boolean(installPrompt && !signedIn);
 
   function readInstallPrompt(): InstallPromptCopy | null {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
@@ -94,6 +94,13 @@
   $: listCount = selectedItems.length;
   $: queueCount = $scanQueue.items.length;
   $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
+  $: showInstallPrompt = Boolean(
+    installPrompt &&
+      !signedIn &&
+      allCount === 0 &&
+      queueCount === 0 &&
+      listCount === 0
+  );
   $: visibleItems = filterAndSortItems($activePantry.items, $activePantry.movements, { query, filter, sort });
   $: if (allCount === 0 && searchOpen) {
     searchOpen = false;
@@ -233,21 +240,11 @@
   {/if}
 
   {#if showInstallPrompt && installPrompt}
-    <aside class="install-card" aria-label="Save Pantry to your Home Screen">
-      <span class="install-icon" aria-hidden="true"><Icon name="home" size={21} /></span>
-      <div class="install-copy">
-        <strong>{installPrompt.title}</strong>
-        <p>{installPrompt.detail}</p>
-      </div>
-      <button
-        type="button"
-        class="install-dismiss"
-        aria-label="Dismiss save-to-home-screen tip"
-        on:click={dismissInstallPrompt}
-      >
-        <Icon name="close" size={16} />
-      </button>
-    </aside>
+    <InstallPromptCard
+      title={installPrompt.title}
+      detail={installPrompt.detail}
+      onDismiss={dismissInstallPrompt}
+    />
   {/if}
 
   {#if allCount === 0}
@@ -475,13 +472,7 @@
 
   .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: 2px 0 10px; font-size: 0.78rem; }
 
-  .install-card { display: flex; align-items: flex-start; gap: 10px; background: #eef5f9; border: 0; border-radius: 16px; padding: 12px 10px 12px 12px; margin: 4px 0 12px; box-shadow: 0 2px 8px rgba(27, 79, 114, 0.05); }
-  .install-icon { width: 38px; height: 38px; border-radius: 12px; background: #dceaf3; color: var(--petrol); display: grid; place-items: center; flex-shrink: 0; }
-  .install-copy { flex: 1; min-width: 0; }
-  .install-copy strong { display: block; font-size: 0.9rem; color: var(--ink); line-height: 1.3; }
-  .install-copy p { margin: 3px 0 0; font-size: 0.79rem; color: var(--muted); line-height: 1.42; }
-  .install-dismiss { width: 44px; height: 44px; min-height: 44px; border: 0; border-radius: 12px; background: #e6f0f5; color: var(--ink-soft); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; touch-action: manipulation; }
-  .install-dismiss:focus-visible { outline: 2px solid var(--petrol); outline-offset: 2px; }
+
 
   .inventory-controls { margin-top: 0; }
   @media (max-width: 370px) {

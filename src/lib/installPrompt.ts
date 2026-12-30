@@ -36,7 +36,27 @@ export function detectInstallPlatform(
   return null;
 }
 
-export function installPromptCopy(platform: InstallPromptPlatform): InstallPromptCopy {
+export type InstallPromptContext = 'plain' | 'invite';
+
+export function installPromptCopy(
+  platform: InstallPromptPlatform,
+  context: InstallPromptContext = 'plain'
+): InstallPromptCopy {
+  if (context === 'invite') {
+    return platform === 'ios'
+      ? {
+          platform,
+          title: 'Save Pantry first, then paste this invite',
+          detail:
+            'Copy this invite link, then tap Share → Add to Home Screen. Open the new Pantry icon, choose Join a household Space, and paste the link there.'
+        }
+      : {
+          platform,
+          title: 'Install Pantry first, then paste this invite',
+          detail:
+            'Copy this invite link, then open the browser menu and choose Install app or Add to Home screen. Open the new Pantry icon, choose Join a household Space, and paste the link there.'
+        };
+  }
   if (platform === 'ios') {
     return {
       platform,
@@ -53,10 +73,13 @@ export function installPromptCopy(platform: InstallPromptPlatform): InstallPromp
   };
 }
 
-export function resolveInstallPrompt(input: InstallPromptInput = {}): InstallPromptCopy | null {
+export function resolveInstallPrompt(
+  input: InstallPromptInput = {},
+  context: InstallPromptContext = 'plain'
+): InstallPromptCopy | null {
   if (input.standalone === true || input.signedIn === true || input.dismissed === true) {
     return null;
   }
   const platform = detectInstallPlatform(input);
-  return platform ? installPromptCopy(platform) : null;
+  return platform ? installPromptCopy(platform, context) : null;
 }
