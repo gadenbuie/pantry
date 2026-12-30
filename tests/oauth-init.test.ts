@@ -643,6 +643,52 @@ test('saved DID storage helpers validate, persist, and clear only the auth marke
   clearSavedAuthDid(throwing);
 });
 
+test('launch auth handle adopts interactive sessions, rejects missing scope, and clears sign-out state', async () => {
+  const service = new FakeAuthService();
+  const storage = createStorage();
+  const ctx = createContext();
+  const handle = createLaunchAuthInit({
+    location: ctx.location,
+    history: ctx.history,
+    storage: storage.storage,
+    service
+  });
+  assert.equal((await handle.ready).status, 'local-only');
+  const phases: string[] = [];
+  const unsubscribe = handle.subscribe((state) => phases.push(state.phase));
+
+  assert.equal(handle.adoptSignedInSession(makeProfile(), 'restore'), true);
+  assert.equal(handle.getState().phase, 'signed-in');
+  assert.equal(handle.getState().source, 'restore');
+  assert.equal(handle.getState().session?.did, DID);
+  assert.equal(handle.getState().did, DID);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+
+  assert.equal(
+    handle.adoptSignedInSession(
+      makeProfile(DID, { scope: 'atproto', hasPantryScope: false }),
+      'callback'
+    ),
+    false
+  );
+  assert.equal(handle.getState().phase, 'failed');
+  assert.equal(handle.getState().source, 'callback');
+  assert.equal(handle.getState().session, null);
+  assert.equal(handle.getState().error?.kind, 'config');
+  assert.equal(handle.getState().error?.code, 'missing_pantry_scope');
+  assert.equal(storage.map.has(STORAGE_KEYS.authSession), false);
+
+  assert.equal(handle.adoptSignedInSession(makeProfile(), 'callback'), true);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+  handle.clearSignedInSession();
+  assert.equal(handle.getState().phase, 'local-only');
+  assert.equal(handle.getState().session, null);
+  assert.equal(handle.getState().did, null);
+  assert.equal(storage.map.has(STORAGE_KEYS.authSession), false);
+  assert.deepEqual(phases, ['local-only', 'signed-in', 'failed', 'signed-in', 'local-only']);
+  unsubscribe();
+});
+
 test('a null location (non-browser environment) resolves local-only', async () => {
   const service = new FakeAuthService();
   let loadCalls = 0;

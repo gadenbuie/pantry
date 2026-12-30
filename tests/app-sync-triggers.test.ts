@@ -1320,6 +1320,19 @@ test('App wires shared sync triggers, manual refresh, status, and keeps scanner 
   assert.match(app, /window\.addEventListener\('online', handleOnline\)/);
   assert.match(app, /window\.removeEventListener\('online', handleOnline\)/);
   assert.match(app, /handle\.retryRestore\(\)/);
+  assert.match(app, /import \{[\s\S]*?saveAuthDid[\s\S]*?\} from '\.\/lib\/atproto\/init'/);
+  assert.match(
+    app,
+    /handleConnectSync[\s\S]*?if \(!result\.session\.hasPantryScope\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?saveAuthDid\(result\.session\.did\);[\s\S]*?adoptSignedInSession\(result\.session, source\)[\s\S]*?await authStateApply/,
+    'initialize-path sign-in persists the DID and updates launch auth state'
+  );
+  assert.match(
+    app,
+    /async function handleSignOut\(\)[\s\S]*?clearSavedAuthDid\(\);[\s\S]*?launchAuthHandle\.clearSignedInSession\(\);[\s\S]*?await authStateApply/,
+    'sign-out clears launch auth state and waits for coordinator update'
+  );
+  assert.doesNotMatch(app, /void activeRepository\.applyLaunchAuthState/);
+  assert.match(app, /applyAuthState[\s\S]*?activeRepository\.applyLaunchAuthState\(state\)/);
   assert.match(app, /<ScannerView initialMode=\{scanMode\} onExit=\{\(\) => \(scanMode = null\)\} \/>/);
   assert.match(app, /\{#if scanMode\}/);
 
