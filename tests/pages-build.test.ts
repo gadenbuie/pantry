@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+const WORKFLOW_FILE = resolve(REPO_ROOT, '.github/workflows/pages.yml');
+const NOJEKYLL_FILE = resolve(REPO_ROOT, 'public/.nojekyll');
+const VITE_CONFIG_FILE = resolve(REPO_ROOT, 'vite.config.ts');
+
+test('GitHub Pages build uses root paths and production storage profile', () => {
+  const config = readFileSync(VITE_CONFIG_FILE, 'utf8');
+  assert.match(config, /base:\s*'\/'/, 'Vite base must be the domain root');
+  assert.match(config, /'import\.meta\.env\.VITE_PANTRY_PROFILE':\s*JSON\.stringify\(dataProfile\)/);
+  assert.match(config, /mode === 'development' \? 'dev' : 'prod'/, 'production builds use the prod profile');
+
+  const manifest = JSON.parse(
+    readFileSync(resolve(REPO_ROOT, 'public/manifest.webmanifest'), 'utf8')
+  ) as { start_url?: string; scope?: string; icons?: Array<{ src?: string }> };
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  for (const icon of manifest.icons ?? []) {
+    assert.ok(icon.src?.startsWith('/'), `manifest icon ${icon.src} must be root-relative`);
+  }
+
+  const sw = readFileSync(resolve(REPO_ROOT, 'public/sw.js'), 'utf8');
+  assert.match(sw, /fetch\('\/precache-assets\.json'\)/);
+  assert.match(sw, /caches\.match\('\/'\)/);
+
+  const metadata = JSON.parse(
+    readFileSync(resolve(REPO_ROOT, 'public/client-metadata.json'), 'utf8')
+  ) as { client_id?: string; redirect_uris?: string[] };
+  assert.equal(metadata.client_id, 'https://pantry.grrrck.xyz/client-metadata.json');
+  assert.deepEqual(metadata.redirect_uris, ['https://pantry.grrrck.xyz/']);
+  assert.equal(existsSync(NOJEKYLL_FILE), true, 'public/.nojekyll must be copied to dist');
+});
+
+test('GitHub Pages workflow is manual-only and deploys the static dist artifact', () => {
+  assert.equal(existsSync(WORKFLOW_FILE), true, '.github/workflows/pages.yml must exist');
+  const workflow = readFileSync(WORKFLOW_FILE, 'utf8');
+
+  assert.match(workflow, /^on:\n  workflow_dispatch:\s*$/m, 'workflow must be workflow_dispatch only');
+  assert.doesNotMatch(workflow, /^\s*(push|pull_request|schedule|release):/m, 'no automatic triggers');
+  assert.doesNotMatch(workflow, /^\s*workflow_run:/m, 'no chained automatic triggers');
+
+  assert.match(workflow, /permissions:\n  contents: read\n  pages: write\n  id-token: write/);
+  assert.match(workflow, /run: npm ci/);
+  assert.match(workflow, /run: npm run build/);
+  assert.match(workflow, /actions\/upload-pages-artifact@/);
+  assert.match(workflow, /path: dist/);
+  assert.match(workflow, /actions\/deploy-pages@/);
+  assert.match(workflow, /environment:\n\s+name: github-pages/);
+  assert.doesNotMatch(workflow, /CNAME/i, 'custom Actions deploys use the repository Pages custom-domain setting');
+});
+
+test('production build input excludes LAN certificate material', () => {
+  const config = readFileSync(VITE_CONFIG_FILE, 'utf8');
+  assert.match(config, /const lanHttps = lanDev \|\| lanPersonal;/);
+  assert.match(config, /localCaPlugin\(lanHttps\)/);
+  assert.equal(existsSync(resolve(REPO_ROOT, 'public/lan-root-ca.crt')), false);
+  assert.equal(existsSync(resolve(REPO_ROOT, 'public/.lan-certs')), false);
+});

@@ -127,6 +127,9 @@ export default defineConfig(({ mode }) => {
       : undefined;
 
   return {
+    // The public production site is served from the root of the custom domain
+    // (https://pantry.grrrck.xyz/), so built asset URLs are root-relative.
+    base: '/',
     define: {
       'import.meta.env.VITE_PANTRY_PROFILE': JSON.stringify(dataProfile)
     },
