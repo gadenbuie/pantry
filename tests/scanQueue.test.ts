@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
+import { STORAGE_KEYS } from '../src/lib/profile.ts';
 import {
   addScanToQueue,
   createEmptyScanQueue,
+  createScanQueueStore,
   decrementScanInQueue,
   productIntoQueue,
   rawPantryHasBatch,
@@ -91,6 +93,38 @@ test('crash recovery recognizes an already-committed batch in saved pantry JSON'
   assert.equal(rawPantryHasBatch(saved, 'batch-other'), false);
   assert.equal(rawPantryHasBatch('not json', 'batch-42'), false);
   assert.equal(rawPantryHasBatch(null, 'batch-42'), false);
+});
+
+test('local-only queue load still clears a batch found in local pantry JSON', () => {
+  const storageMap = new Map<string, string>();
+  storageMap.set(
+    STORAGE_KEYS.scanQueue,
+    JSON.stringify({
+      version: 1,
+      reviewIndex: 0,
+      batchId: 'local-batch',
+      updatedAt: 1,
+      items: [{ key: '4006381333931', barcode: '4006381333931', count: 2, name: 'Oats' }]
+    })
+  );
+  storageMap.set(
+    STORAGE_KEYS.data,
+    JSON.stringify({
+      version: 1,
+      items: [],
+      movements: [{ id: 'm1', itemId: 'bc-4006381333931', itemName: 'Oats', delta: 2, quantityAfter: 2, timestamp: 1, source: 'scan', batchId: 'local-batch' }]
+    })
+  );
+  const store = createScanQueueStore({
+    storage: {
+      getItem: (key) => storageMap.get(key) ?? null,
+      setItem: (key, value) => {
+        storageMap.set(key, value);
+      }
+    }
+  });
+  assert.equal(get(store).items.length, 0);
+  assert.notEqual(get(store).batchId, 'local-batch');
 });
 
 test('late lookup fills missing details for untouched entries and handles misses cleanly', () => {
