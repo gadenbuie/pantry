@@ -88,6 +88,16 @@ export function batchPlanKey(scope: SyncScope, batchId: string): string {
   return `${batchPlanPrefix(scope)}${encodeSegment(batchId, 'batch id')}`;
 }
 
+/** Prefix owning durable local-to-shared seed/merge operation records for a scope. */
+export function seedOperationPrefix(scope: SyncScope): string {
+  return `${scopePrefix(scope)}seed/`;
+}
+
+/** Key owning the durable plan/marker for one seed/merge operation id. */
+export function seedOperationKey(scope: SyncScope, operationId: string): string {
+  return `${seedOperationPrefix(scope)}${encodeSegment(operationId, 'seed operation id')}`;
+}
+
 /** Key for one cached Space record. */
 export function cacheKey(scope: SyncScope, recordKey: string): string {
   return `${cachePrefix(scope)}${encodeSegment(recordKey, 'record key')}`;

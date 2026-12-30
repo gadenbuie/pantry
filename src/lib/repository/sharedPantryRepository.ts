@@ -39,9 +39,16 @@ import {
   sharedMovementId,
   type SharedPantryView
 } from '../shared/view.ts';
-import { batchPlanKey, cacheKey, cachePrefix, type SyncScope } from '../sync/namespaces.ts';
+import {
+  batchPlanKey,
+  cacheKey,
+  cachePrefix,
+  seedOperationKey,
+  type SyncScope
+} from '../sync/namespaces.ts';
 import type { KeyValueStore } from '../sync/keyValueStore.ts';
 import { Outbox, type OutboxEntry, type OutboxPutEntry, type OutboxRecord } from '../sync/outbox.ts';
+import { parseSeedPlan, type SeedApplyResult, type SeedPlan } from '../sync/seed.ts';
 import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from '../types.ts';
 import {
   fail,
@@ -161,6 +168,14 @@ export type SharedPantryRepository = SharedPantryReadRepository &
     setShoppingPick(id: string, selected: boolean): Promise<RepositoryResult<string[]>>;
     toggleShoppingPick(id: string): Promise<RepositoryResult<string[]>>;
     clearShoppingPicks(): Promise<RepositoryResult<string[]>>;
+    /**
+     * Build and commit a local-to-shared seed/merge plan in one serialized
+     * operation. The builder receives currently visible shared item keys.
+     * A durable per-operation plan/marker makes repeats a no-op.
+     */
+    applySeedPlan(
+      buildPlan: (existingItemKeys: ReadonlySet<ItemKey>) => SeedPlan
+    ): Promise<RepositoryResult<SeedApplyResult>>;
   };
 
 type SharedRecords = {
@@ -569,6 +584,69 @@ export function createSharedPantryRepository(
 
   async function saveBatchPlan(plan: BatchPlan): Promise<void> {
     await store.put(batchPlanKey(scope, plan.batchId), JSON.stringify(plan));
+  }
+
+  const SEED_STATE_VERSION = 1;
+
+  type SeedOperationState = {
+    version: typeof SEED_STATE_VERSION;
+    operationId: string;
+    status: 'planned' | 'committed';
+    plan: SeedPlan;
+  };
+
+  async function loadSeedState(operationId: string): Promise<SeedOperationState | null> {
+    const raw = await store.get(seedOperationKey(scope, operationId));
+    if (raw === undefined) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<SeedOperationState> & { plan?: unknown };
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      if (parsed.version !== SEED_STATE_VERSION) return null;
+      if (parsed.operationId !== operationId) return null;
+      if (parsed.status !== 'planned' && parsed.status !== 'committed') return null;
+      const plan = parseSeedPlan(parsed.plan);
+      if (!plan || plan.operationId !== operationId) return null;
+      return {
+        version: SEED_STATE_VERSION,
+        operationId,
+        status: parsed.status,
+        plan
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveSeedState(state: SeedOperationState): Promise<void> {
+    await store.put(seedOperationKey(scope, state.operationId), JSON.stringify(state));
+  }
+
+  function seedOpMatchesEntry(op: PendingOp, entry: OutboxPutEntry): boolean {
+    if (entry.collection !== op.collection) return false;
+    if (op.recordKey !== undefined && entry.recordKey !== op.recordKey) return false;
+    return canonicalJson(entry.record) === canonicalJson(op.record);
+  }
+
+  function seedOpPresentInCache(op: PendingOp, records: SharedRecords): boolean {
+    if (op.collection === PANTRY_RECORD_COLLECTIONS.item) {
+      const wire = op.record as WireItemRecord;
+      const expected = canonicalJson(wire);
+      return records.metadata.some(
+        (record) =>
+          record.authorDid === scope.accountDid &&
+          record.recordKey === wire.itemKey &&
+          canonicalJson(itemMetadataToWire(record)) === expected
+      );
+    }
+    if (op.collection === PANTRY_RECORD_COLLECTIONS.movement) {
+      const expected = canonicalJson(op.record as WireMovementRecord);
+      return records.movements.some(
+        (record) =>
+          record.authorDid === scope.accountDid &&
+          canonicalJson(movementToWire(record)) === expected
+      );
+    }
+    return false;
   }
 
   function buildBatchPlan(
@@ -1225,6 +1303,90 @@ export function createSharedPantryRepository(
           return true;
         } catch {
           return false;
+        }
+      });
+    },
+
+    applySeedPlan(
+      buildPlan: (existingItemKeys: ReadonlySet<ItemKey>) => SeedPlan
+    ): Promise<RepositoryResult<SeedApplyResult>> {
+      return serialize(async () => {
+        try {
+          if (typeof buildPlan !== 'function') {
+            return fail<SeedApplyResult>('invalid-input', 'Seed plan builder is required');
+          }
+          const records = await readRecordsStrict();
+          const existingItemKeys = new Set<ItemKey>(
+            mergeAllItemMetadata(records.metadata).keys()
+          );
+          let incomingPlan: SeedPlan | null;
+          try {
+            incomingPlan = parseSeedPlan(buildPlan(existingItemKeys));
+          } catch (error) {
+            return fail<SeedApplyResult>(
+              'invalid-input',
+              `Invalid seed plan: ${errorMessage(error)}`,
+              error
+            );
+          }
+          if (!incomingPlan) {
+            return fail<SeedApplyResult>('invalid-input', 'Invalid seed plan');
+          }
+          const operationId = incomingPlan.operationId;
+          const stored = await loadSeedState(operationId);
+          if (stored?.status === 'committed') {
+            return ok<SeedApplyResult>({
+              applied: false,
+              alreadyApplied: true,
+              ...stored.plan.result
+            });
+          }
+          const plan = stored?.plan ?? incomingPlan;
+          if (!stored) {
+            await saveSeedState({
+              version: SEED_STATE_VERSION,
+              operationId,
+              status: 'planned',
+              plan
+            });
+          }
+          const putEntries = (await outbox.list(scope)).filter(
+            (entry): entry is OutboxPutEntry => entry.operation === 'put'
+          );
+          const entries: OutboxEntry[] = [];
+          const missing: PendingOp[] = [];
+          for (const op of plan.ops) {
+            const existingEntry = putEntries.find((entry) => seedOpMatchesEntry(op, entry));
+            if (existingEntry) {
+              entries.push(existingEntry);
+              continue;
+            }
+            if (seedOpPresentInCache(op, records)) continue;
+            missing.push(op);
+          }
+          if (missing.length) {
+            const newEntries = await enqueueOps(missing);
+            entries.push(...newEntries);
+          }
+          if (entries.length) await writeCachedEntries(entries);
+          await refreshCoreStrict();
+          await saveSeedState({
+            version: SEED_STATE_VERSION,
+            operationId,
+            status: 'committed',
+            plan
+          });
+          return ok<SeedApplyResult>({
+            applied: true,
+            alreadyApplied: false,
+            ...plan.result
+          });
+        } catch (error) {
+          return fail<SeedApplyResult>(
+            'storage',
+            `Could not commit shared seed: ${errorMessage(error)}`,
+            error
+          );
         }
       });
     },
