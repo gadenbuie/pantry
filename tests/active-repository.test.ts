@@ -731,6 +731,9 @@ test('active store and shopping facades follow the current mode through one cont
     () => pantryFacade.replaceData(emptyData()),
     /local-only mode/
   );
+  const sharedImport = await active.importData({ version: 1, items: [], movements: [] });
+  assert.equal(sharedImport.ok, false);
+  if (!sharedImport.ok) assert.equal(sharedImport.error.code, 'unsupported');
   assert.equal(localPantry.load().items[0].name, 'Coffee');
 
   await shoppingFacade.clear();

@@ -7,7 +7,11 @@
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
   import HouseholdSyncSection from './HouseholdSyncSection.svelte';
-  import type { HouseholdSyncService, HouseholdSyncSnapshot } from '../lib/sync/status';
+  import type {
+    HouseholdSyncMode,
+    HouseholdSyncService,
+    HouseholdSyncSnapshot
+  } from '../lib/sync/status';
   import type {
     CreatedSpace,
     SpaceAgentLike,
@@ -22,6 +26,7 @@
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
   // Optional household sync wiring; absent props keep Settings inert local-only.
+  export let syncMode: HouseholdSyncMode = 'local-only';
   export let syncService: HouseholdSyncService | null = null;
   export let syncSnapshot: HouseholdSyncSnapshot | null = null;
   export let onConnectSync: (() => void | Promise<void>) | null = null;
@@ -55,6 +60,7 @@
   export let leaveOpen = false;
   let importInput: HTMLInputElement;
   let confirmClear = false;
+  $: sharedMode = syncMode === 'shared';
 
   function exportData() {
     const snapshot = JSON.parse(JSON.stringify($activePantry));
@@ -175,46 +181,54 @@
   />
 
   <h3>Backup & restore</h3>
-  <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>
+  {#if sharedMode}
+    <p class="section-note">Export downloads the current household pantry view. Importing a backup and clearing pantry data are available in local-only mode; use Household sync above to leave or export shared records.</p>
+  {:else}
+    <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>
+  {/if}
   <div class="button-stack">
     <button type="button" class="setting-action" on:click={exportData}>
       <Icon name="download" size={20} />
-      <span><strong>Export backup</strong><small>Download pantry and history as JSON</small></span>
+      <span><strong>Export backup</strong><small>{sharedMode ? 'Download the current household view as JSON' : 'Download pantry and history as JSON'}</small></span>
       <Icon name="chevron-right" size={18} />
     </button>
-    <button type="button" class="setting-action" on:click={() => importInput.click()}>
-      <Icon name="upload" size={20} />
-      <span><strong>Import backup</strong><small>Replaces what's currently saved here</small></span>
-      <Icon name="chevron-right" size={18} />
-    </button>
-    <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
-  </div>
-
-  <h3 class="spaced">Try or reset</h3>
-  <div class="button-stack">
-    {#if $activePantry.items.length === 0}
-      <button type="button" class="setting-action" on:click={() => void loadDemo()}>
-        <Icon name="sparkles" size={20} />
-        <span><strong>Load sample pantry</strong><small>Explore the app with realistic example data</small></span>
+    {#if !sharedMode}
+      <button type="button" class="setting-action" on:click={() => importInput.click()}>
+        <Icon name="upload" size={20} />
+        <span><strong>Import backup</strong><small>Replaces what's currently saved here</small></span>
         <Icon name="chevron-right" size={18} />
       </button>
-    {/if}
-    {#if confirmClear}
-      <div class="clear-confirm">
-        <strong>Clear pantry data and pending scans?</strong>
-        <span>This cannot be undone unless you have a backup.</span>
-        <div>
-          <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
-          <button type="button" class="danger-btn small" on:click={() => void clearAll()}>Clear everything</button>
-        </div>
-      </div>
-    {:else if $activePantry.items.length > 0 || $scanQueue.items.length > 0}
-      <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
-        <Icon name="trash" size={20} />
-        <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>
-      </button>
+      <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
     {/if}
   </div>
+
+  {#if !sharedMode}
+    <h3 class="spaced">Try or reset</h3>
+    <div class="button-stack">
+      {#if $activePantry.items.length === 0}
+        <button type="button" class="setting-action" on:click={() => void loadDemo()}>
+          <Icon name="sparkles" size={20} />
+          <span><strong>Load sample pantry</strong><small>Explore the app with realistic example data</small></span>
+          <Icon name="chevron-right" size={18} />
+        </button>
+      {/if}
+      {#if confirmClear}
+        <div class="clear-confirm">
+          <strong>Clear pantry data and pending scans?</strong>
+          <span>This cannot be undone unless you have a backup.</span>
+          <div>
+            <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
+            <button type="button" class="danger-btn small" on:click={() => void clearAll()}>Clear everything</button>
+          </div>
+        </div>
+      {:else if $activePantry.items.length > 0 || $scanQueue.items.length > 0}
+        <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
+          <Icon name="trash" size={20} />
+          <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <p class="footer-note">Product data © Open Food Facts contributors and sibling Open* Facts projects (ODbL). Product images © their respective owners (CC BY-SA). Not affiliated with any brand.</p>
 </Sheet>

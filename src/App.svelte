@@ -400,6 +400,7 @@
       view = 'insights';
       window.scrollTo({ top: 0 });
     }}
+    syncMode={syncStatus.mode}
     {syncService}
     onConnectSync={handleConnectSync}
     onRefreshSync={handleRefreshSync}

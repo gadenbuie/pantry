@@ -361,6 +361,25 @@ test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(failedOutboxLabel(3), '3 changes need attention');
 });
 
+test('SettingsSheet hides local-only import and reset actions in shared mode with accurate copy', () => {
+  const settings = readFileSync(
+    new URL('../src/components/SettingsSheet.svelte', import.meta.url),
+    'utf8'
+  );
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(settings, /import type \{[\s\S]*?HouseholdSyncMode/);
+  assert.match(settings, /export let syncMode: HouseholdSyncMode = 'local-only'/);
+  assert.match(settings, /\$: sharedMode = syncMode === 'shared'/);
+  assert.match(
+    settings,
+    /\{#if !sharedMode\}\s*<button[^>]*on:click=\{\(\) => importInput\.click\(\)\}/
+  );
+  assert.match(settings, /\{#if !sharedMode\}\s*<h3 class="spaced">Try or reset<\/h3>/);
+  assert.match(settings, /Importing a backup and clearing pantry data are available in local-only mode/);
+  assert.match(settings, /use Household sync above to leave or export shared records/);
+  assert.match(app, /<SettingsSheet[\s\S]*?syncMode=\{syncStatus\.mode\}/);
+});
+
 test('formatLastSync handles missing, recent, and older timestamps deterministically', () => {
   assert.equal(formatLastSync(null, NOW), 'Not synced yet');
   assert.equal(formatLastSync(undefined, NOW), 'Not synced yet');
