@@ -551,6 +551,124 @@ test('seed and leave services operate on the active shared scope and keep local 
   assert.deepEqual(localPantry.load(), localBefore, 're-seed never mutates local data');
 });
 
+test('shared-mode backup import merges through the active repository and keeps local data untouched', async () => {
+  const harness = makeHarness();
+  const { active, localPantry, store } = harness;
+  await active.createItem({ name: 'Local Coffee' }, 2, 'manual');
+  const localBefore = JSON.stringify(localPantry.load());
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  await active.createItem({ name: 'Existing Oats', barcode: OATS_BARCODE }, 1, 'scan');
+
+  const backup = {
+    version: 1,
+    exportedAt: '2026-12-30T12:00:00.000Z',
+    profile: 'prod',
+    items: [
+      { id: 'bc-4006381333931', name: 'Backup Oats', barcode: OATS_BARCODE, quantity: 2 },
+      { id: 'bc-96385074', name: 'Backup Corn', barcode: CORN_BARCODE, quantity: 3 }
+    ],
+    movements: []
+  };
+  const imported = await active.importData(backup, { operationId: 'shared-import-1' });
+  assert.equal(imported.ok, true, imported.ok ? '' : imported.error.message);
+  const oats = active.getData().items.find((item) => item.barcode === OATS_BARCODE)!;
+  const corn = active.getData().items.find((item) => item.barcode === CORN_BARCODE)!;
+  assert.equal(oats.name, 'Existing Oats', 'merge keeps existing shared metadata');
+  assert.equal(oats.quantity, 3, 'existing quantity 1 plus imported quantity 2');
+  assert.equal(corn.name, 'Backup Corn');
+  assert.equal(corn.quantity, 3);
+  assert.equal(JSON.stringify(localPantry.load()), localBefore, 'shared restore never mutates local data');
+
+  const outboxKeys = await store.listKeys(scopePrefix(scopeAliceA));
+  const cacheKeys = await store.listKeys(cachePrefix(scopeAliceA));
+  assert.ok(outboxKeys.length > 0 && cacheKeys.length > 0);
+
+  const repeated = await active.importData(backup, { operationId: 'shared-import-1' });
+  assert.equal(repeated.ok, true);
+  assert.equal(
+    active.getData().items.find((item) => item.barcode === OATS_BARCODE)!.quantity,
+    3,
+    'retrying the same import operation is idempotent'
+  );
+  assert.equal(
+    active.getData().items.find((item) => item.barcode === CORN_BARCODE)!.quantity,
+    3
+  );
+
+  const invalid = await active.importData({ items: 'nope' });
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) assert.equal(invalid.error.code, 'invalid-input');
+
+  // Leaving shared mode returns to the untouched local pantry.
+  await active.disconnect();
+  assert.equal(active.getData().items[0].name, 'Local Coffee');
+  assert.equal(active.getData().items[0].quantity, 2);
+});
+
+test('live re-seed creates and seeds a new Space, then activates it without touching old or local data', async () => {
+  const harness = makeHarness();
+  const { active, localPantry, store, storage } = harness;
+  await active.createItem({ name: 'Local Coffee' }, 2, 'manual');
+  const localBefore = JSON.stringify(localPantry.load());
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  await active.createItem({ name: 'Shared Oats', barcode: OATS_BARCODE }, 3, 'scan');
+  const oldScope = scopeAliceA;
+  const oldBefore = await dumpPrefix(store, scopePrefix(oldScope));
+  const newSpaceUri = 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3jzfcijpj2z2c';
+  const newScope: SyncScope = { profile: 'prod', accountDid: ALICE, spaceUri: newSpaceUri };
+  let createCalls = 0;
+
+  const leave = active.createLeaveService({
+    now: () => new Date('2026-12-30T12:00:00Z'),
+    createNewSpace: async () => {
+      createCalls += 1;
+      return { uri: newSpaceUri };
+    }
+  });
+  const reseeded = await leave.reSeedNewSpace({ operationId: 'live-reseed-1' });
+  assert.equal(reseeded.ok, true, reseeded.ok ? '' : reseeded.error.message);
+  if (reseeded.ok) {
+    assert.equal(reseeded.value.applied, true);
+    assert.equal(reseeded.value.createdItems, 1);
+  }
+  assert.equal(createCalls, 1);
+
+  // The new Space is seeded in the same store/outbox and becomes the active scope.
+  assert.equal(active.getStatus().mode, 'shared');
+  assert.equal(active.getStatus().accountDid, ALICE);
+  assert.equal(active.getStatus().spaceUri, newSpaceUri);
+  assert.equal(active.getSharedScope()?.spaceUri, newSpaceUri);
+  assert.equal(active.getData().items.length, 1);
+  assert.equal(active.getData().items[0].name, 'Shared Oats');
+  assert.equal(active.getData().items[0].quantity, 3);
+  assert.equal(readSavedHouseholdSpace('prod', storage.localStorage), newSpaceUri);
+  assert.ok((await store.listKeys(scopePrefix(newScope))).length > 0, 'new scope has seeded cache/outbox entries');
+
+  // Old Space cache/outbox and local pantry stay untouched.
+  assert.deepEqual(await dumpPrefix(store, scopePrefix(oldScope)), oldBefore);
+  assert.equal(JSON.stringify(localPantry.load()), localBefore);
+
+  // A fresh local service reports unavailable; auth failures from Space creation map safely.
+  const localOnly = makeHarness();
+  const noSpace = await localOnly.active
+    .createLeaveService({ createNewSpace: async () => ({ uri: newSpaceUri }) })
+    .reSeedNewSpace({ operationId: 'local-reseed-live' });
+  assert.equal(noSpace.ok, false);
+  if (!noSpace.ok) assert.equal(noSpace.error.code, 'unavailable');
+
+  const authFailure = await active.createLeaveService({
+    createNewSpace: async () => {
+      throw Object.assign(new Error('Session expired'), { kind: 'auth' });
+    }
+  }).reSeedNewSpace({ operationId: 'live-reseed-auth-fail' });
+  assert.equal(authFailure.ok, false);
+  if (!authFailure.ok) {
+    assert.equal(authFailure.error.code, 'auth');
+    assert.match(authFailure.error.message, /Session expired/);
+  }
+  assert.equal(active.getStatus().spaceUri, newSpaceUri, 'failed re-seed keeps the active Space');
+});
+
 test('persists the active Space per profile and restores it through launch auth state', async () => {
   const storage = installFakeStorage();
   const initialStore = new InMemoryKeyValueStore();
@@ -731,9 +849,8 @@ test('active store and shopping facades follow the current mode through one cont
     () => pantryFacade.replaceData(emptyData()),
     /local-only mode/
   );
-  const sharedImport = await active.importData({ version: 1, items: [], movements: [] });
-  assert.equal(sharedImport.ok, false);
-  if (!sharedImport.ok) assert.equal(sharedImport.error.code, 'unsupported');
+  const sharedImport = await active.importData({ version: 1, items: [], movements: [] }, { operationId: 'facade-empty-import' });
+  assert.equal(sharedImport.ok, true);
   assert.equal(localPantry.load().items[0].name, 'Coffee');
 
   await shoppingFacade.clear();

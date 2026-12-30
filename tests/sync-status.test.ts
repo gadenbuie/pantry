@@ -13,6 +13,7 @@ import {
   resolveHouseholdSyncRefresh,
   type HouseholdSyncSnapshot
 } from '../src/lib/sync/status.ts';
+import { describeSettingsCopy } from '../src/lib/settingsCopy.ts';
 
 const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
 
@@ -361,7 +362,52 @@ test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
   assert.equal(failedOutboxLabel(3), '3 changes need attention');
 });
 
-test('SettingsSheet hides local-only import and reset actions in shared mode with accurate copy', () => {
+test('Settings copy distinguishes shared household storage/privacy from local-only', () => {
+  const local = describeSettingsCopy({ sharedMode: false, dataProfile: 'prod' });
+  assert.match(local.subtitle, /lives on this device/i);
+  assert.equal(local.storedIn, 'This browser, on this device');
+  assert.equal(local.storageKeyValue, 'pantry-prod-data-v1');
+  assert.match(local.privacyTitle, /Private by default/);
+  assert.match(local.privacyNote, /stay in this browser's local storage/);
+  assert.doesNotMatch(local.privacyNote, /PDS/i);
+  assert.match(local.backupNote, /move your pantry/i);
+  assert.equal(local.importLabel, 'Import backup');
+  assert.match(local.importDetail, /Replaces/);
+
+  const devLocal = describeSettingsCopy({ sharedMode: false, dataProfile: 'dev' });
+  assert.equal(devLocal.storageKeyValue, 'pantry-dev-data-v1');
+
+  const shared = describeSettingsCopy({
+    sharedMode: true,
+    dataProfile: 'prod',
+    origin: 'https://pantry.grrrck.xyz',
+    spaceUri: 'at:space/did:plc:alice/xyz.grrrck.pantry.space/home'
+  });
+  assert.match(shared.subtitle, /synced to your household Space/i);
+  assert.match(shared.storedIn, /shared cache/i);
+  assert.match(shared.storedIn, /PDS/);
+  assert.equal(shared.storageKeyLabel, 'Shared cache');
+  assert.match(shared.storageKeyValue, /pantry-sync-v1/);
+  assert.match(shared.storageNote, /not changed while household sync is on/i);
+  assert.match(shared.storageNote, /pantry-prod-data-v1/);
+  assert.match(shared.storageNote, /PDS host can read/i);
+  assert.doesNotMatch(shared.subtitle, /lives on this device and works offline/i);
+  assert.match(shared.privacyTitle, /Shared with your household/);
+  assert.match(shared.privacyNote, /PDS provider|PDS host|PDS \(personal data server\)/i);
+  assert.match(shared.privacyNote, /can read/);
+  assert.match(shared.privacyNote, /no end-to-end encryption/i);
+  assert.match(shared.privacyNote, /local-only mode keeps everything in this browser/i);
+  assert.doesNotMatch(shared.privacyNote, /stay in this browser's local storage/i);
+  assert.match(shared.backupNote, /folded household pantry/i);
+  assert.match(shared.backupNote, /never deletes or rewrites another member/i);
+  assert.match(shared.backupNote, /local-only mode/i);
+  assert.equal(shared.importLabel, 'Import and merge backup');
+  assert.match(shared.importDetail, /Merge/i);
+  assert.match(shared.importSuccessTitle(2), /Merged 2 backup items/);
+  assert.match(shared.importSuccessDetail, /never deletes or rewrites another member/i);
+});
+
+test('SettingsSheet binds shared copy and keeps reset actions local-only', () => {
   const settings = readFileSync(
     new URL('../src/components/SettingsSheet.svelte', import.meta.url),
     'utf8'
@@ -370,13 +416,24 @@ test('SettingsSheet hides local-only import and reset actions in shared mode wit
   assert.match(settings, /import type \{[\s\S]*?HouseholdSyncMode/);
   assert.match(settings, /export let syncMode: HouseholdSyncMode = 'local-only'/);
   assert.match(settings, /\$: sharedMode = syncMode === 'shared'/);
-  assert.match(
-    settings,
-    /\{#if !sharedMode\}\s*<button[^>]*on:click=\{\(\) => importInput\.click\(\)\}/
-  );
+  assert.match(settings, /describeSettingsCopy/);
+  assert.match(settings, /subtitle=\{copy\.subtitle\}/);
+  assert.match(settings, /copy\.storedIn/);
+  assert.match(settings, /copy\.storageKeyLabel/);
+  assert.match(settings, /copy\.privacyTitle/);
+  assert.match(settings, /copy\.privacyNote/);
   assert.match(settings, /\{#if !sharedMode\}\s*<h3 class="spaced">Try or reset<\/h3>/);
-  assert.match(settings, /Importing a backup and clearing pantry data are available in local-only mode/);
-  assert.match(settings, /use Household sync above to leave or export shared records/);
+  assert.match(settings, /copy\.backupNote/);
+  assert.match(settings, /copy\.importLabel/);
+  assert.match(settings, /copy\.importDetail/);
+  assert.match(settings, /on:click=\{\(\) => importInput\.click\(\)\}/);
+  assert.match(settings, /\(event\) => importData|on:change=\{importData\}/);
+  assert.match(settings, /copy\.importSuccessTitle/);
+  assert.doesNotMatch(
+    settings,
+    /\{#if !sharedMode\}\s*<button[^>]*on:click=\{\(\) => importInput\.click\(\)\}/,
+    'shared-mode backup import is wired instead of hidden'
+  );
   assert.match(app, /<SettingsSheet[\s\S]*?syncMode=\{syncStatus\.mode\}/);
 });
 

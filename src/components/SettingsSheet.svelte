@@ -2,7 +2,8 @@
   import { activePantry, pantry, sanitizeData } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
   import { activeShoppingList } from '../lib/shoppingList';
-  import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
+  import { DATA_PROFILE } from '../lib/profile';
+  import { describeSettingsCopy } from '../lib/settingsCopy.ts';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
@@ -30,6 +31,8 @@
   export let syncService: HouseholdSyncService | null = null;
   export let syncSnapshot: HouseholdSyncSnapshot | null = null;
   export let onConnectSync: (() => void | Promise<void>) | null = null;
+  export let onSignIn: ((identifier: string) => void | Promise<void>) | null = null;
+  export let signInAccountDid: string | null = null;
   export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
   // Optional authority Space flow wiring; absent props render the inert placeholder.
   export let spaceService: SpaceService | null = null;
@@ -41,10 +44,12 @@
   export let onMembersChanged: (() => void | Promise<void>) | null = null;
   // Optional member join flow wiring; absent props keep the join trigger inert.
   export let authService: AuthSessionService | null = null;
+  export let authReady: Promise<unknown> | null = null;
   export let joinOpen = false;
   export let joinInviteHref: string | null = null;
   export let joinCheckApproval: JoinApprovalCheck | null = null;
   export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  export let onJoinClosed: (() => void) | null = null;
   // Optional seed/merge choice wiring; absent service leaves the dialog inert.
   export let seedService: SeedChoiceService | null = null;
   export let seedLocalItems: SeedSource | null = null;
@@ -61,6 +66,8 @@
   let importInput: HTMLInputElement;
   let confirmClear = false;
   $: sharedMode = syncMode === 'shared';
+  $: origin = typeof window !== 'undefined' ? window.location.origin : '';
+  $: copy = describeSettingsCopy({ sharedMode, dataProfile: DATA_PROFILE, origin, spaceUri });
 
   function exportData() {
     const snapshot = JSON.parse(JSON.stringify($activePantry));
@@ -84,7 +91,13 @@
       const parsed = sanitizeData(JSON.parse(await file.text()));
       if (!parsed) throw new Error('Invalid pantry file');
       await activePantry.importData(parsed);
-      toasts.push({ text: `Imported ${parsed.items.length} pantry items` }, 3000);
+      toasts.push(
+        {
+          text: copy.importSuccessTitle(parsed.items.length),
+          ...(copy.importSuccessDetail ? { detail: copy.importSuccessDetail } : {})
+        },
+        sharedMode ? 4200 : 3000
+      );
       onClose();
     } catch {
       toasts.push({ text: "Couldn't import that file", detail: 'Choose a Pantry JSON backup.' });
@@ -116,7 +129,7 @@
   }
 </script>
 
-<Sheet title="Pantry settings" subtitle="Your data lives on this device and works offline" onClose={onClose}>
+<Sheet title="Pantry settings" subtitle={copy.subtitle} onClose={onClose}>
   <button type="button" class="insights-entry" on:click={onOpenInsights}>
     <span class="insights-entry-icon"><Icon name="chart" size={20} /></span>
     <span class="insights-entry-copy">
@@ -132,11 +145,14 @@
       <span>{DATA_PROFILE === 'dev' ? 'DEV PROFILE' : 'PROD PROFILE'}</span>
     </div>
     <dl>
-      <div><dt>Stored in</dt><dd>This browser, on this device</dd></div>
-      <div><dt>Origin</dt><dd>{typeof window !== 'undefined' ? window.location.origin : ''}</dd></div>
-      <div><dt>Storage key</dt><dd>{STORAGE_KEYS.data}</dd></div>
+      <div><dt>Stored in</dt><dd>{copy.storedIn}</dd></div>
+      <div><dt>Origin</dt><dd>{origin}</dd></div>
+      {#if sharedMode && spaceUri}
+        <div><dt>Space</dt><dd>{spaceUri}</dd></div>
+      {/if}
+      <div><dt>{copy.storageKeyLabel}</dt><dd>{copy.storageKeyValue}</dd></div>
     </dl>
-    <p>Dev and personal data have separate keys and separate fixed ports (5174 vs 8443). Using a different IP address, hostname, or port creates a different browser origin with its own localStorage.</p>
+    <p>{copy.storageNote}</p>
     {#if typeof window !== 'undefined' && window.location.protocol === 'https:' && (window.location.port === '8443' || window.location.port === '5174')}
       <a class="cert-link" href="/lan-root-ca.crt">Download local root certificate</a>
     {/if}
@@ -145,8 +161,8 @@
   <div class="privacy-card">
     <div class="privacy-icon"><Icon name="archive" size={21} /></div>
     <div>
-      <strong>Private by default</strong>
-      <p>Quantities and history stay in this browser's local storage. Only barcode numbers and product searches are sent to product lookup services.</p>
+      <strong>{copy.privacyTitle}</strong>
+      <p>{copy.privacyNote}</p>
     </div>
   </div>
 
@@ -154,6 +170,8 @@
     service={syncService}
     snapshot={syncSnapshot}
     onConnect={onConnectSync}
+    {onSignIn}
+    {signInAccountDid}
     onRefresh={onRefreshSync}
     {spaceService}
     {spaceAgent}
@@ -163,10 +181,12 @@
     {onSpaceCreated}
     {onMembersChanged}
     {authService}
+    {authReady}
     bind:joinOpen
     {joinInviteHref}
     {joinCheckApproval}
     {onJoinApproved}
+    {onJoinClosed}
     {seedService}
     seedLocalItems={seedLocalItems ?? $pantry}
     {seedOnline}
@@ -181,25 +201,19 @@
   />
 
   <h3>Backup & restore</h3>
-  {#if sharedMode}
-    <p class="section-note">Export downloads the current household pantry view. Importing a backup and clearing pantry data are available in local-only mode; use Household sync above to leave or export shared records.</p>
-  {:else}
-    <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>
-  {/if}
+  <p class="section-note">{copy.backupNote}</p>
   <div class="button-stack">
     <button type="button" class="setting-action" on:click={exportData}>
       <Icon name="download" size={20} />
-      <span><strong>Export backup</strong><small>{sharedMode ? 'Download the current household view as JSON' : 'Download pantry and history as JSON'}</small></span>
+      <span><strong>Export backup</strong><small>{copy.exportDetail}</small></span>
       <Icon name="chevron-right" size={18} />
     </button>
-    {#if !sharedMode}
-      <button type="button" class="setting-action" on:click={() => importInput.click()}>
-        <Icon name="upload" size={20} />
-        <span><strong>Import backup</strong><small>Replaces what's currently saved here</small></span>
-        <Icon name="chevron-right" size={18} />
-      </button>
-      <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
-    {/if}
+    <button type="button" class="setting-action" on:click={() => importInput.click()}>
+      <Icon name="upload" size={20} />
+      <span><strong>{copy.importLabel}</strong><small>{copy.importDetail}</small></span>
+      <Icon name="chevron-right" size={18} />
+    </button>
+    <input bind:this={importInput} type="file" accept="application/json,.json" on:change={importData} hidden />
   </div>
 
   {#if !sharedMode}

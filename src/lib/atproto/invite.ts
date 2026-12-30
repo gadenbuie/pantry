@@ -1,7 +1,7 @@
 import { PANTRY_APP_URL } from './config.ts';
 import { PANTRY_SPACE_NSID } from '../shared/records.ts';
 import { isSpaceError, parseSpaceUri, type SpaceAgentLike, type SpaceMember } from './space.ts';
-import { normalizeAuthError } from './oauth.ts';
+import { normalizeAuthError, type AuthSessionService } from './oauth.ts';
 
 /**
  * Pure household invite-link and authority-flow helpers. No browser globals,
@@ -509,6 +509,49 @@ export function describeJoinSignInError(
   }
 }
 
+export interface JoinAuthInitInput {
+  authService: AuthSessionService;
+  /**
+   * Resolves when launch auth handling settles. Waiting avoids racing the
+   * launch OAuth callback with `initialize()` and ensures the re-check sees
+   * the callback-established session.
+   */
+  authReady?: Promise<unknown> | null;
+  online?: boolean | null;
+}
+
+export type JoinAuthInitOutcome =
+  | { status: 'signed-in'; did: string }
+  | { status: 'signed-out' }
+  | { status: 'missing-scope' }
+  | { status: 'error'; error: JoinFlowErrorView };
+
+/**
+ * Re-check the join flow's auth session after launch auth settles. Awaits the
+ * launch readiness promise (if any) before calling `initialize()` so an OAuth
+ * callback cannot race an early signed-out initialize result.
+ */
+export async function resolveJoinAuth(input: JoinAuthInitInput): Promise<JoinAuthInitOutcome> {
+  if (input.authReady) {
+    try {
+      await input.authReady;
+    } catch {
+      // Launch auth errors are normalized into launch state; initialize still re-checks.
+    }
+  }
+  try {
+    const result = await input.authService.initialize();
+    if (result.status !== 'signed-in') return { status: 'signed-out' };
+    if (!result.session.hasPantryScope) return { status: 'missing-scope' };
+    return { status: 'signed-in', did: result.session.did };
+  } catch (error) {
+    return {
+      status: 'error',
+      error: describeJoinSignInError(error, { online: input.online })
+    };
+  }
+}
+
 /**
  * Map approval-check failures (Space/offline) to safe join-flow copy.
  * Expired, revoked, and rejected Space error codes become terminal states.
@@ -716,6 +759,11 @@ export function stripInviteParamFromUrl(
 
 const INVITE_ATTEMPT_PATTERN = /[?&#](?:pantry-invite|invite)(?:=|&|$)/i;
 
+/** Whether a URL carries any invite parameter attempt (valid or invalid). */
+export function hasInviteAttemptInUrl(input: unknown): boolean {
+  return typeof input === 'string' && INVITE_ATTEMPT_PATTERN.test(input);
+}
+
 /**
  * Whether the join flow may restore a pending invite token from session
  * storage. An explicit invite href (valid or invalid) or any invite attempt in
@@ -734,7 +782,7 @@ export function shouldRecallPendingInvite(
   const href = typeof input.locationHref === 'string' ? input.locationHref.trim() : '';
   if (!href) return true;
   if (parseInviteLocation(href, input.baseUrl ? { baseUrl: input.baseUrl } : {})) return false;
-  return !INVITE_ATTEMPT_PATTERN.test(href);
+  return !hasInviteAttemptInUrl(href);
 }
 
 export const PENDING_INVITE_SESSION_KEY = 'pantry-pending-invite';

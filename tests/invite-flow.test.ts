@@ -25,10 +25,23 @@ import {
   normalizeMemberDid,
   parseInviteLink,
   parseInviteLocation,
+  resolveJoinAuth,
   shouldRecallPendingInvite,
   stripInviteParamFromUrl
 } from '../src/lib/atproto/invite.ts';
-import { AuthError } from '../src/lib/atproto/oauth.ts';
+import { AuthError, type AuthSessionProfile, type AuthSessionService } from '../src/lib/atproto/oauth.ts';
+import { createLaunchAuthInit } from '../src/lib/atproto/init.ts';
+import { PANTRY_PUBLIC_ORIGIN } from '../src/lib/atproto/config.ts';
+import {
+  closeSettingsUiState,
+  consumeJoinInviteUiState,
+  createStartupInviteUiState,
+  launchStartupInvite,
+  openSettingsUiState,
+  openStartupInviteUiState,
+  planStartupInvite,
+  setJoinOpenUiState
+} from '../src/lib/appStartup.ts';
 import { SpaceError, type SpaceMember } from '../src/lib/atproto/space.ts';
 
 const ALICE = 'did:plc:alice';
@@ -694,6 +707,7 @@ test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows D
     'utf8'
   );
   assert.match(source, /export let authService: AuthSessionService \| null = null/);
+  assert.match(source, /export let authReady: Promise<unknown> \| null = null/);
   assert.match(source, /export let spaceService: SpaceService \| null = null/);
   assert.match(source, /export let checkApproval: JoinApprovalCheck \| null = null/);
   assert.match(source, /export let inviteHref: string \| null = null/);
@@ -702,7 +716,7 @@ test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows D
   assert.match(source, /parseInviteLocation/);
   assert.match(source, /window\.location\.href/);
   assert.doesNotMatch(source, /history\.(pushState|replaceState)/, 'never rewrites unrelated URL state');
-  assert.match(source, /authService\.initialize\(\)/);
+  assert.match(source, /resolveJoinAuth\(\{[\s\S]*?authService,[\s\S]*?authReady/);
   assert.match(source, /authService\.signIn\(value\)/);
   assert.match(source, /authService!\.fetch\(path, init\)/);
   assert.match(source, /PENDING_INVITE_SESSION_KEY/);
@@ -759,6 +773,7 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
   );
   assert.match(section, /import JoinSpaceFlow/);
   assert.match(section, /export let authService: AuthSessionService \| null = null/);
+  assert.match(section, /export let authReady: Promise<unknown> \| null = null/);
   assert.match(section, /export let joinOpen = false/);
   assert.match(section, /export let joinInviteHref: string \| null = null/);
   assert.match(section, /export let joinCheckApproval: JoinApprovalCheck \| null = null/);
@@ -775,7 +790,10 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
     /onApproved=\{handleJoinApproved\}/,
     'join approval flows through the seed-offer wrapper that calls onJoinApproved first'
   );
-  assert.match(section, /onClose=\{\(\) => \(joinOpen = false\)\}/);
+  assert.match(section, /on:click=\{\(\) => setJoinOpen\(!joinOpen\)\}/);
+  assert.match(section, /onClose=\{\(\) => setJoinOpen\(false\)\}/);
+  assert.match(section, /export let onJoinClosed: \(\(\) => void\) \| null = null/);
+  assert.match(section, /\{authReady\}/);
   assert.match(section, /Joining a household Space isn’t connected on this device yet/);
   assert.match(
     section,
@@ -786,9 +804,360 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
   assert.match(settings, /import type \{ AuthSessionService \}/);
   assert.match(settings, /import type \{ JoinApprovalCheck, JoinApprovalContext \}/);
   assert.match(settings, /export let authService: AuthSessionService \| null = null/);
+  assert.match(settings, /export let authReady: Promise<unknown> \| null = null/);
+  assert.match(settings, /export let onJoinClosed: \(\(\) => void\) \| null = null/);
   assert.match(settings, /export let joinOpen = false/);
   assert.match(settings, /export let joinInviteHref: string \| null = null/);
   assert.match(settings, /export let joinCheckApproval: JoinApprovalCheck \| null = null/);
   assert.match(settings, /export let onJoinApproved: \(\(context: JoinApprovalContext\) => void \| Promise<void>\) \| null = null/);
-  assert.match(settings, /\{authService\}[\s\S]*?bind:joinOpen[\s\S]*?\{joinInviteHref\}[\s\S]*?\{joinCheckApproval\}[\s\S]*?\{onJoinApproved\}/);
+  assert.match(settings, /\{authService\}[\s\S]*?\{authReady\}[\s\S]*?bind:joinOpen[\s\S]*?\{joinInviteHref\}[\s\S]*?\{joinCheckApproval\}[\s\S]*?\{onJoinApproved\}[\s\S]*?\{onJoinClosed\}/);
+});
+
+
+test('startup invite planning opens Settings join flow, preserves unrelated URL state, and recalls pending invites', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
+  const decorated = new URL(link);
+  decorated.searchParams.set('view', 'settings');
+  decorated.searchParams.set('tab', 'sync');
+  decorated.hash = 'section=household&note=1';
+
+  const map = new Map<string, string>();
+  const storage = {
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    }
+  };
+
+  const deepLink = planStartupInvite({ locationHref: decorated.toString(), storage });
+  assert.equal(deepLink.openSettings, true);
+  assert.equal(deepLink.openJoin, true);
+  assert.equal(deepLink.source, 'url');
+  assert.equal(deepLink.joinInviteHref, decorated.toString());
+  assert.equal(
+    deepLink.cleanedUrl,
+    'https://pantry.grrrck.xyz/?view=settings&tab=sync#section=household&note=1'
+  );
+  assert.equal(deepLink.pendingStored, true);
+  assert.equal(deepLink.deferUntilAuthSettled, false);
+  assert.equal(map.get(PENDING_INVITE_SESSION_KEY), token);
+
+  // After the invite param is removed, a reload still recalls the pending invite.
+  const recall = planStartupInvite({
+    locationHref: deepLink.cleanedUrl!,
+    storage
+  });
+  assert.equal(recall.openSettings, true);
+  assert.equal(recall.openJoin, true);
+  assert.equal(recall.joinInviteHref, null, 'pending recall lets JoinSpaceFlow restore from sessionStorage');
+  assert.equal(recall.source, 'pending');
+  assert.equal(recall.cleanedUrl, null);
+
+  // OAuth callback return with a pending invite opens join after auth settles.
+  const callback = planStartupInvite({
+    locationHref: `${APP_URL}#state=s1&code=c1&keep=1`,
+    storage
+  });
+  assert.equal(callback.openSettings, true);
+  assert.equal(callback.openJoin, true);
+  assert.equal(callback.source, 'pending');
+  assert.equal(callback.deferUntilAuthSettled, true);
+
+  // Even after callback params are stripped, an initializing launch auth still defers recall.
+  const strippedCallback = planStartupInvite({
+    locationHref: `${APP_URL}?view=settings`,
+    storage,
+    authPhase: 'initializing'
+  });
+  assert.equal(strippedCallback.openSettings, true);
+  assert.equal(strippedCallback.openJoin, true);
+  assert.equal(strippedCallback.source, 'pending');
+  assert.equal(strippedCallback.deferUntilAuthSettled, true);
+
+  // A valid invite combined with an OAuth callback cleans both param sets without losing app state.
+  const invitePlusCallback = new URL(decorated.toString());
+  invitePlusCallback.hash = 'state=s1&code=c1&keep=hash';
+  const combined = planStartupInvite({
+    locationHref: invitePlusCallback.toString(),
+    storage
+  });
+  assert.equal(combined.source, 'url');
+  assert.equal(combined.deferUntilAuthSettled, true);
+  assert.equal(
+    combined.cleanedUrl,
+    'https://pantry.grrrck.xyz/?view=settings&tab=sync#keep=hash'
+  );
+
+  // Explicit invalid invite attempts open the join flow with error href and never recall stale pending.
+  const invalid = planStartupInvite({
+    locationHref: `${APP_URL}?${INVITE_QUERY_PARAM}=bad&view=settings`,
+    storage
+  });
+  assert.equal(invalid.openSettings, true);
+  assert.equal(invalid.openJoin, true);
+  assert.equal(invalid.source, 'url');
+  assert.match(invalid.joinInviteHref ?? '', /pantry-invite=bad/);
+  assert.equal(invalid.cleanedUrl, null);
+  assert.equal(invalid.pendingStored, false);
+
+  // Clean URL with no pending invite stays local-only.
+  const emptyStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const none = planStartupInvite({ locationHref: `${APP_URL}?view=pantry`, storage: emptyStorage });
+  assert.equal(none.openSettings, false);
+  assert.equal(none.openJoin, false);
+  assert.equal(none.source, 'none');
+
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(app, /launchStartupInvite\(\{/);
+  assert.match(app, /const initialHref = typeof window !== 'undefined' \? window\.location\.href : null;/);
+  assert.match(app, /locationHref: initialHref/);
+  assert.match(app, /window\.history\.replaceState\(null, '', url\)/);
+  assert.match(app, /onClose=\{closeSettings\}/);
+  assert.match(app, /onJoinClosed=\{handleJoinClosed\}/);
+  assert.match(app, /authReady=\{launchAuthReady\}/);
+  assert.match(app, /bind:joinOpen/);
+  assert.match(app, /\{joinInviteHref\}/);
+});
+
+function joinAuthProfile(did: string, patch: Partial<AuthSessionProfile> = {}): AuthSessionProfile {
+  return {
+    did,
+    sub: did,
+    issuer: 'https://bsky.social',
+    audience: 'https://pds.example',
+    scope: 'atproto space:xyz.grrrck.pantry.space?authority=*&manage=create',
+    hasPantryScope: true,
+    expiresAt: null,
+    expired: false,
+    ...patch
+  };
+}
+
+test('startup invite launch waits for OAuth callback auth even after URL params are stripped', async () => {
+  const deferredCallback = () => {
+    let resolve: () => void = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  };
+
+  async function runScenario(capturePreStripHref: boolean) {
+    const gate = deferredCallback();
+    let callbackCalls = 0;
+    const service: AuthSessionService = {
+      activeDid: null,
+      async initialize() {
+        return { status: 'signed-out' };
+      },
+      async handleCallback(params) {
+        callbackCalls += 1;
+        await gate.promise;
+        return { session: joinAuthProfile(ALICE), state: params?.get('state') ?? null };
+      },
+      async restore() {
+        throw new Error('unused');
+      },
+      async signIn(): Promise<never> {
+        throw new Error('unused');
+      },
+      async getSessionProfile() {
+        return null;
+      },
+      async refreshSession() {
+        return null;
+      },
+      async fetch(): Promise<Response> {
+        throw new Error('unused');
+      },
+      async signOut() {}
+    };
+    const url = new URL(`${PANTRY_PUBLIC_ORIGIN}/?view=settings#state=s1&code=c1&keep=1`);
+    const location = {
+      origin: url.origin,
+      pathname: url.pathname,
+      search: url.search,
+      hash: url.hash
+    };
+    const history = {
+      replaceState(_data: unknown, _unused: string, next?: string | URL | null) {
+        if (typeof next !== 'string') return;
+        const updated = new URL(next, location.origin);
+        location.pathname = updated.pathname;
+        location.search = updated.search;
+        location.hash = updated.hash;
+      }
+    };
+    const map = new Map<string, string>([[PENDING_INVITE_SESSION_KEY, encodeInviteToken(SPACE_URI)!]]);
+    const storage = {
+      getItem(key: string) {
+        return map.has(key) ? map.get(key)! : null;
+      },
+      setItem(key: string, value: string) {
+        map.set(key, value);
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      }
+    };
+    const initialHref = `${location.origin}${location.pathname}${location.search}${location.hash}`;
+    const handle = createLaunchAuthInit({
+      location,
+      history,
+      storage,
+      service
+    });
+    assert.equal(handle.getState().phase, 'initializing');
+    assert.equal(location.hash, '#keep=1', 'launch handle strips callback params synchronously');
+    const strippedHref = `${location.origin}${location.pathname}${location.search}${location.hash}`;
+    const opened: Array<{ source: string; openJoin: boolean; joinInviteHref: string | null }> = [];
+    const launch = launchStartupInvite({
+      locationHref: capturePreStripHref ? initialHref : strippedHref,
+      storage,
+      handle,
+      replaceUrl: (cleaned) => history.replaceState(null, '', cleaned),
+      open: (plan) =>
+        opened.push({
+          source: plan.source,
+          openJoin: plan.openJoin,
+          joinInviteHref: plan.joinInviteHref
+        })
+    });
+    assert.equal(launch.plan.source, 'pending');
+    assert.equal(launch.deferred, true);
+    assert.deepEqual(opened, [], 'join flow stays closed until launch callback settles');
+    gate.resolve();
+    await launch.opened;
+    assert.equal(callbackCalls, 1);
+    assert.equal(handle.getState().phase, 'signed-in');
+    assert.deepEqual(opened, [{ source: 'pending', openJoin: true, joinInviteHref: null }]);
+  }
+
+  await runScenario(true);
+  await runScenario(false);
+});
+
+test('resolveJoinAuth waits for launch auth readiness before re-checking the session', async () => {
+  let releaseReady: () => void = () => {};
+  const ready = new Promise<void>((resolve) => {
+    releaseReady = resolve;
+  });
+  const calls: string[] = [];
+  const service: AuthSessionService = {
+    activeDid: null,
+    async initialize() {
+      calls.push('initialize');
+      return { status: 'signed-in', source: 'restore', session: joinAuthProfile(ALICE) };
+    },
+    async handleCallback() {
+      throw new Error('unused');
+    },
+    async restore() {
+      throw new Error('unused');
+    },
+    async signIn(): Promise<never> {
+      throw new Error('unused');
+    },
+    async getSessionProfile() {
+      return null;
+    },
+    async refreshSession() {
+      return null;
+    },
+    async fetch(): Promise<Response> {
+      throw new Error('unused');
+    },
+    async signOut() {}
+  };
+
+  const pending = resolveJoinAuth({ authService: service, authReady: ready, online: true });
+  await Promise.resolve();
+  assert.deepEqual(calls, [], 'initialize waits until launch auth settles');
+  releaseReady();
+  const outcome = await pending;
+  assert.deepEqual(calls, ['initialize']);
+  assert.deepEqual(outcome, { status: 'signed-in', did: ALICE });
+
+  const missingScope = await resolveJoinAuth({
+    authService: {
+      ...service,
+      async initialize() {
+        return {
+          status: 'signed-in',
+          source: 'restore',
+          session: joinAuthProfile(ALICE, { hasPantryScope: false })
+        };
+      }
+    },
+    authReady: ready,
+    online: true
+  });
+  assert.deepEqual(missingScope, { status: 'missing-scope' });
+
+  const offline = await resolveJoinAuth({
+    authService: {
+      ...service,
+      async initialize() {
+        throw new TypeError('network');
+      }
+    },
+    authReady: ready,
+    online: false
+  });
+  assert.equal(offline.status, 'error');
+  if (offline.status === 'error') {
+    assert.equal(offline.error.kind, 'offline');
+    assert.equal(offline.error.fallbackLocal, true);
+  }
+});
+
+test('startup invite UI state is one-shot across Settings close, join close, and approval', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const map = new Map<string, string>();
+  const storage = {
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    }
+  };
+  const plan = planStartupInvite({ locationHref: link, storage });
+  assert.equal(plan.openSettings, true);
+  assert.equal(plan.openJoin, true);
+  assert.equal(plan.joinInviteHref, link);
+
+  let ui = createStartupInviteUiState();
+  ui = openStartupInviteUiState(ui, plan);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: true, joinInviteHref: link });
+
+  // Closing Settings clears join state so reopening Settings never replays the deep link.
+  ui = closeSettingsUiState(ui);
+  assert.deepEqual(ui, { settingsOpen: false, joinOpen: false, joinInviteHref: null });
+  ui = openSettingsUiState(ui);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: false, joinInviteHref: null });
+
+  // Closing the join flow clears the one-shot href but leaves Settings open.
+  ui = openStartupInviteUiState(ui, plan);
+  ui = setJoinOpenUiState(ui, false);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: false, joinInviteHref: null });
+  ui = setJoinOpenUiState(ui, true);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: true, joinInviteHref: null });
+
+  // Approval consumes the explicit href even if the approved flow stays visible.
+  ui = openStartupInviteUiState(ui, plan);
+  ui = consumeJoinInviteUiState(ui);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: true, joinInviteHref: null });
+  ui = closeSettingsUiState(ui);
+  ui = openSettingsUiState(ui);
+  assert.deepEqual(ui, { settingsOpen: true, joinOpen: false, joinInviteHref: null });
 });
