@@ -12,11 +12,12 @@ import {
   computeRetryDelay,
   createSingleFlight,
   isOutboxEntryReady,
+  isPantryCollection,
   type OutboxEntry
 } from '../src/lib/sync/outbox.ts';
 import { barcodeItemKey, isValidRecordKey } from '../src/lib/shared/keys.ts';
 import { PANTRY_COLLECTIONS, PANTRY_SPACE_NSID } from '../src/lib/shared/records.ts';
-import { isPantryCollection } from '../src/lib/sync/outbox.ts';
+import { isValidTid } from '../src/lib/atproto/records.ts';
 
 const SPACE_A = 'at:space/did:plc:authority/xyz.grrrck.pantry.space/household';
 const SPACE_B = 'at:space/did:plc:authority/xyz.grrrck.pantry.space/cabin';
@@ -27,6 +28,13 @@ const aliceProd: SyncScope = { profile: 'prod', accountDid: ALICE_DID, spaceUri:
 const bobProd: SyncScope = { profile: 'prod', accountDid: BOB_DID, spaceUri: SPACE_A };
 const aliceCabin: SyncScope = { profile: 'prod', accountDid: ALICE_DID, spaceUri: SPACE_B };
 const OATS_KEY = barcodeItemKey('4006381333931')!;
+const TID_A = '3jzfcijpj2z2a';
+const TID_B = '3jzfcijpj2z2b';
+const TID_C = '3jzfcijpj2z2c';
+const TID_D = '3jzfcijpj2z2d';
+const TID_E = '3jzfcijpj2z2e';
+const TID_F = '3jzfcijpj2z2f';
+const TID_G = '3jzfcijpj2z2g';
 
 function movementRecord(timestamp = 1_700_000_000_000) {
   return {
@@ -69,8 +77,11 @@ test('enqueue stores stable generated keys and payloads across reload and serial
   assert.equal(movement.nextAttemptAt, now);
   assert.equal(movement.record.recordKey, undefined, 'generated key is stored on the entry coordinates');
   assert.equal(isValidRecordKey(movement.recordKey), true);
-  assert.match(movement.recordKey, /^[0-9A-HJKMNP-TV-Z]{26}$/);
+  assert.equal(isValidTid(movement.recordKey), true, 'movement keys are atproto TIDs');
+  assert.match(movement.recordKey, /^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/);
+  assert.equal(movement.recordKey.length, 13);
   assert.equal(isValidRecordKey(movement.id), true);
+  assert.equal(isValidTid(movement.id), true);
   assert.notEqual(movement.id, movement.recordKey, 'entry id and record key are distinct stable identifiers');
 
   const itemRecord = {
@@ -139,6 +150,154 @@ test('enqueue stores stable generated keys and payloads across reload and serial
 
   const ready = await reloaded.listReady(aliceProd, now + 5_000);
   assert.deepEqual(ready.map((entry) => entry.id), all.map((entry) => entry.id));
+});
+
+test('movement TIDs stay valid, monotonic, and unique across reloads and concurrent enqueues', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 1_700_000_000_000;
+  const options = { store, now: () => now, random: fixedRandom(7) };
+  const outbox = new Outbox(options);
+  const first = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      record: movementRecord(now)
+    })
+  );
+  assert.equal(isValidTid(first.recordKey), true);
+  assert.equal(isValidTid(first.id), true);
+  assert.notEqual(first.id, first.recordKey);
+  assert.ok(first.recordKey < first.id, 'issued TIDs increase in order');
+
+  const reloaded = new Outbox({ ...options, random: fixedRandom(9) });
+  const second = requirePut(
+    await reloaded.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      record: movementRecord(now)
+    })
+  );
+  assert.equal(isValidTid(second.recordKey), true);
+  assert.ok(second.recordKey > first.id, 'reload with a fixed clock still issues a greater TID');
+  assert.ok(second.id > second.recordKey);
+
+  const concurrent = await Promise.all([
+    reloaded.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      record: movementRecord(now)
+    }),
+    reloaded.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      record: movementRecord(now)
+    })
+  ]).then((entries) => entries.map(requirePut));
+  const keys = [first.recordKey, second.recordKey, ...concurrent.map((entry) => entry.recordKey)];
+  assert.equal(new Set(keys).size, keys.length, 'generated movement keys never repeat');
+  for (const entry of concurrent) {
+    assert.equal(isValidTid(entry.recordKey), true);
+    assert.equal(isValidTid(entry.id), true);
+    assert.ok(entry.recordKey > second.id);
+  }
+  assert.ok(concurrent[0].id < concurrent[1].id, 'concurrent enqueues serialize TID issuance');
+});
+
+test('outbox enforces collection-specific keys and derives item/pick keys', async () => {
+  const store = new InMemoryKeyValueStore();
+  const outbox = new Outbox({ store, now: () => 70_000, random: fixedRandom(4) });
+
+  const pick = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.shoppingPick,
+      record: { itemKey: OATS_KEY, selected: true, timestamp: 70_000 }
+    })
+  );
+  assert.equal(pick.recordKey, OATS_KEY, 'shopping picks derive their record key from itemKey');
+  const item = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.item,
+      record: { itemKey: OATS_KEY, name: 'Oats', updatedAt: 70_000 }
+    })
+  );
+  assert.equal(item.recordKey, OATS_KEY, 'item metadata derives its record key from itemKey');
+  await assert.rejects(
+    () =>
+      outbox.enqueue(aliceProd, {
+        operation: 'put',
+        collection: PANTRY_COLLECTIONS.item,
+        record: { name: 'Missing item key', updatedAt: 70_000 }
+      }),
+    /record key or itemKey/
+  );
+
+  for (const badKey of ['mov-1', '01ARZ3NDEKTSV4RRFFQ69G5FAV']) {
+    await assert.rejects(
+      () =>
+        outbox.enqueue(aliceProd, {
+          operation: 'put',
+          collection: PANTRY_COLLECTIONS.movement,
+          recordKey: badKey,
+          record: movementRecord(70_000)
+        }),
+      /TID/
+    );
+    await assert.rejects(
+      () =>
+        outbox.enqueue(aliceProd, {
+          operation: 'put',
+          collection: PANTRY_COLLECTIONS.movement,
+          record: { ...movementRecord(70_000), authorDid: ALICE_DID, recordKey: badKey }
+        }),
+      /TID/
+    );
+    await assert.rejects(
+      () =>
+        outbox.enqueue(aliceProd, {
+          operation: 'delete',
+          collection: PANTRY_COLLECTIONS.movement,
+          recordKey: badKey
+        }),
+      /TID/
+    );
+  }
+
+  const movement = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      recordKey: TID_A,
+      record: movementRecord(70_000)
+    })
+  );
+  assert.equal(movement.recordKey, TID_A);
+  assert.equal(isValidTid(movement.recordKey), true);
+  const deleted = await outbox.enqueue(aliceProd, {
+    operation: 'delete',
+    collection: PANTRY_COLLECTIONS.movement,
+    recordKey: TID_B
+  });
+  assert.equal(deleted.recordKey, TID_B);
+
+  await store.put(
+    outboxKey(aliceProd, 'legacy-movement'),
+    JSON.stringify({
+      version: 1,
+      id: 'legacy-movement',
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      recordKey: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      record: movementRecord(70_000),
+      enqueuedAt: 70_000,
+      status: 'pending',
+      attempts: 0,
+      nextAttemptAt: 70_000
+    })
+  );
+  const storedIds = (await outbox.list(aliceProd)).map((entry) => entry.id);
+  assert.equal(storedIds.includes('legacy-movement'), false, 'stored movement entries need TID keys');
 });
 
 test('retrying a failed put reuses the same entry identity, record key, and record', async () => {
@@ -216,7 +375,7 @@ test('listReady orders deterministically and isolates spaces, accounts, and prof
   const aliceFirst = await outbox.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-a',
+    recordKey: TID_A,
     record: movementRecord(1)
   });
 
@@ -224,19 +383,19 @@ test('listReady orders deterministically and isolates spaces, accounts, and prof
   const aliceEarlier = await outbox.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-earlier',
+    recordKey: TID_B,
     record: movementRecord(2)
   });
   const bobEntry = await outbox.enqueue(bobProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-a',
+    recordKey: TID_A,
     record: movementRecord(3)
   });
   const cabinEntry = await outbox.enqueue(aliceCabin, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-a',
+    recordKey: TID_A,
     record: movementRecord(4)
   });
 
@@ -244,7 +403,7 @@ test('listReady orders deterministically and isolates spaces, accounts, and prof
   const aliceSecond = await outbox.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-b',
+    recordKey: TID_C,
     record: movementRecord(5)
   });
 
@@ -269,8 +428,8 @@ test('listReady orders deterministically and isolates spaces, accounts, and prof
   // Acking one scope's entry leaves identical record keys in other scopes intact.
   await outbox.ack(aliceProd, aliceFirst.id);
   assert.equal(await outbox.get(aliceProd, aliceFirst.id), undefined);
-  assert.equal((await outbox.get(bobProd, bobEntry.id))?.recordKey, 'mov-a');
-  assert.equal((await outbox.get(aliceCabin, cabinEntry.id))?.recordKey, 'mov-a');
+  assert.equal((await outbox.get(bobProd, bobEntry.id))?.recordKey, TID_A);
+  assert.equal((await outbox.get(aliceCabin, cabinEntry.id))?.recordKey, TID_A);
 
   const prod = await outbox.listReady(aliceProd, 2_000);
   assert.ok(prod.every((entry) => entry.id !== bobEntry.id && entry.id !== cabinEntry.id));
@@ -378,7 +537,7 @@ test('retry metadata is bounded exponential backoff and stops after maxAttempts'
   const entry = await outbox.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-retry',
+    recordKey: TID_D,
     record: movementRecord(now)
   });
 
@@ -424,7 +583,7 @@ test('retry metadata is bounded exponential backoff and stops after maxAttempts'
   const patientEntry = await patient.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-patient',
+    recordKey: TID_E,
     record: movementRecord(30_000)
   });
   await patient.markInFlight(aliceProd, patientEntry.id, 30_000);
@@ -488,7 +647,7 @@ test('failure stays pending for retry and an in-flight crash is recoverable with
   const doomed = await maxOne.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-doomed',
+    recordKey: TID_F,
     record: movementRecord(now)
   });
   await maxOne.markInFlight(aliceProd, doomed.id, now);
@@ -514,7 +673,7 @@ test('crash on the final allowed attempt is never listed ready or restarted in f
   const entry = await outbox.enqueue(aliceProd, {
     operation: 'put',
     collection: PANTRY_COLLECTIONS.movement,
-    recordKey: 'mov-final-crash',
+    recordKey: TID_G,
     record: movementRecord(now)
   });
   const inFlight = await outbox.markInFlight(aliceProd, entry.id, now);

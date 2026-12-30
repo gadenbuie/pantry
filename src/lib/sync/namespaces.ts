@@ -73,6 +73,11 @@ export function outboxPrefix(scope: SyncScope): string {
   return `${scopePrefix(scope)}outbox/`;
 }
 
+/** Key owning the per-scope monotonic TID generator state. */
+export function tidStateKey(scope: SyncScope): string {
+  return `${scopePrefix(scope)}tid`;
+}
+
 /** Key for one cached Space record. */
 export function cacheKey(scope: SyncScope, recordKey: string): string {
   return `${cachePrefix(scope)}${encodeSegment(recordKey, 'record key')}`;

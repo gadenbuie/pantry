@@ -7,8 +7,9 @@ import {
   type ShoppingPickRecord,
   type StockMovementRecord
 } from '../shared/records.ts';
+import { isValidTid, nextTid } from '../shared/tid.ts';
 import { getJson, type KeyValueStore } from './keyValueStore.ts';
-import { outboxKey, outboxPrefix, type SyncScope } from './namespaces.ts';
+import { outboxKey, outboxPrefix, tidStateKey, type SyncScope } from './namespaces.ts';
 
 export const DEFAULT_OUTBOX_MAX_ATTEMPTS = 5;
 export const DEFAULT_OUTBOX_BASE_DELAY_MS = 1_000;
@@ -70,7 +71,7 @@ export type OutboxEntry = OutboxPutEntry | OutboxDeleteEntry;
 export type OutboxOptions = {
   store: KeyValueStore;
   now?: () => number;
-  /** Injectable random source for generated TID keys; 8 bytes are requested. */
+  /** Injectable random source for the 10-bit TID clock id; 2 bytes are requested. */
   random?: (length: number) => Uint8Array;
   maxAttempts?: number;
   baseDelayMs?: number;
@@ -84,10 +85,7 @@ export type RetryDelayOptions = {
 };
 
 const PANTRY_COLLECTION_VALUES = new Set<string>(Object.values(PANTRY_RECORD_COLLECTIONS));
-const TID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const MAX_TID_TIME = 0xffff_ffff_ffff;
-const MAX_TID_COUNTER = 0xfffff;
-const MAX_TID_RANDOM = (1n << 60n) - 1n;
+const TID_STATE_VERSION = 1;
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -149,62 +147,41 @@ function randomBytes(length: number): Uint8Array {
   return bytes;
 }
 
-function encodeBase32(value: bigint, chars: number): string {
-  let remaining = value;
-  let encoded = '';
-  for (let i = 0; i < chars; i++) {
-    encoded = TID_ALPHABET[Number(remaining & 31n)] + encoded;
-    remaining >>= 5n;
-  }
-  return encoded;
-}
-
-/**
- * Generate time-sortable 26-character TID/ULID-style record keys and entry ids.
- * The monotonic per-millisecond counter keeps same-timestamp enqueues in order
- * and unique even when a test injects a fixed clock and random source.
- */
-class TidGenerator {
-  private lastTime = -1;
-  private counter = 0;
-  private readonly now: () => number;
-  private readonly random: (length: number) => Uint8Array;
-
-  constructor(now: () => number, random: (length: number) => Uint8Array) {
-    this.now = now;
-    this.random = random;
-  }
-
-  next(): string {
-    const rawNow = Math.trunc(this.now());
-    const time = Number.isFinite(rawNow) ? Math.max(0, Math.min(MAX_TID_TIME, rawNow)) : 0;
-
-    if (time > this.lastTime) {
-      this.lastTime = time;
-      this.counter = 0;
-    } else {
-      this.counter += 1;
-      if (this.counter > MAX_TID_COUNTER) {
-        this.counter = 0;
-        this.lastTime += 1;
-      }
-    }
-
-    const bytes = this.random(8);
-    let randomValue = 0n;
-    for (let i = 0; i < 8; i++) randomValue = (randomValue << 8n) | BigInt(bytes[i] ?? 0);
-    randomValue &= MAX_TID_RANDOM;
-
-    return (
-      encodeBase32(BigInt(this.lastTime), 10) +
-      encodeBase32(BigInt(this.counter), 4) +
-      encodeBase32(randomValue, 12)
-    );
-  }
-}
-
 export function isPantryCollection(value: unknown): value is PantryCollection {
   return typeof value === 'string' && PANTRY_COLLECTION_VALUES.has(value);
+}
+
+function isMovementCollection(collection: PantryCollection): boolean {
+  return collection === PANTRY_RECORD_COLLECTIONS.movement;
+}
+
+function isValidCollectionRecordKey(
+  collection: PantryCollection,
+  recordKey: unknown
+): recordKey is string {
+  if (!isValidRecordKey(recordKey)) return false;
+  return !isMovementCollection(collection) || isValidTid(recordKey);
+}
+
+function assertCollectionRecordKey(
+  collection: PantryCollection,
+  recordKey: unknown
+): asserts recordKey is string {
+  assertRecordKey(recordKey, 'record key');
+  if (isMovementCollection(collection) && !isValidTid(recordKey)) {
+    throw new Error('Invalid movement record key: must be a TID');
+  }
+}
+
+type TidState = {
+  version: typeof TID_STATE_VERSION;
+  lastTid: string;
+};
+
+function isTidState(value: unknown): value is TidState {
+  if (!value || typeof value !== 'object') return false;
+  const state = value as Partial<TidState>;
+  return state.version === TID_STATE_VERSION && isValidTid(state.lastTid);
 }
 
 function cloneJson<T>(value: T, label: string): T {
@@ -245,7 +222,7 @@ function isOutboxEntry(value: unknown): value is OutboxEntry {
   if (typeof entry.id !== 'string' || !entry.id) return false;
   if (entry.operation !== 'put' && entry.operation !== 'delete') return false;
   if (!isPantryCollection(entry.collection)) return false;
-  if (typeof entry.recordKey !== 'string' || !isValidRecordKey(entry.recordKey)) return false;
+  if (!isValidCollectionRecordKey(entry.collection, entry.recordKey)) return false;
   if (typeof entry.enqueuedAt !== 'number' || !Number.isFinite(entry.enqueuedAt)) return false;
   if (entry.status !== 'pending' && entry.status !== 'in_flight' && entry.status !== 'failed') return false;
   if (typeof entry.attempts !== 'number' || !Number.isInteger(entry.attempts) || entry.attempts < 0) return false;
@@ -276,7 +253,8 @@ function positiveNumber(value: number | undefined, fallback: number, label: stri
 export class Outbox {
   private readonly store: KeyValueStore;
   private readonly now: () => number;
-  private readonly tids: TidGenerator;
+  private readonly clockId: number;
+  private readonly tidChains = new Map<string, Promise<unknown>>();
   private readonly maxAttempts: number;
   private readonly baseDelayMs: number;
   private readonly maxDelayMs: number;
@@ -287,7 +265,8 @@ export class Outbox {
     this.store = options.store;
     this.now = options.now ?? (() => Date.now());
     const random = options.random ?? randomBytes;
-    this.tids = new TidGenerator(this.now, random);
+    const clockBytes = random(2);
+    this.clockId = (((clockBytes[0] ?? 0) << 2) | ((clockBytes[1] ?? 0) & 0x03)) & 0x3ff;
     this.maxAttempts = positiveNumber(options.maxAttempts, DEFAULT_OUTBOX_MAX_ATTEMPTS, 'maxAttempts', true);
     this.baseDelayMs = positiveNumber(options.baseDelayMs, DEFAULT_OUTBOX_BASE_DELAY_MS, 'baseDelayMs');
     this.maxDelayMs = positiveNumber(options.maxDelayMs, DEFAULT_OUTBOX_MAX_DELAY_MS, 'maxDelayMs');
@@ -304,6 +283,35 @@ export class Outbox {
   private clock(): number {
     const value = Math.trunc(this.now());
     return Number.isFinite(value) ? value : Date.now();
+  }
+
+  /**
+   * Issue one or more genuine atproto TIDs (13-character lowercase base32) for
+   * a scope. The last issued TID is persisted under the scope so keys stay
+   * monotonic and unique across reloads even with a fixed clock and random.
+   */
+  private issueTids(scope: SyncScope, count: number): Promise<string[]> {
+    const stateKey = tidStateKey(scope);
+    const previous = this.tidChains.get(stateKey) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const stored = await getJson<unknown>(this.store, stateKey);
+        let previousTid = isTidState(stored) ? stored.lastTid : undefined;
+        const issued: string[] = [];
+        for (let i = 0; i < count; i++) {
+          const tid = nextTid(this.clock(), this.clockId, previousTid);
+          issued.push(tid);
+          previousTid = tid;
+        }
+        if (previousTid !== undefined) {
+          const state: TidState = { version: TID_STATE_VERSION, lastTid: previousTid };
+          await this.store.put(stateKey, JSON.stringify(state));
+        }
+        return issued;
+      });
+    this.tidChains.set(stateKey, run.then(() => undefined, () => undefined));
+    return run;
   }
 
   private async save(scope: SyncScope, entry: OutboxEntry): Promise<OutboxEntry> {
@@ -334,13 +342,14 @@ export class Outbox {
     if (!isPantryCollection(input.collection)) {
       throw new Error(`Invalid outbox collection: ${String(input.collection)}`);
     }
+    const collection = input.collection;
 
     const enqueuedAt = this.clock();
-    let recordKey: string;
+    let recordKey: string | undefined;
     let record: OutboxRecord | undefined;
 
     if (input.operation === 'delete') {
-      assertRecordKey(input.recordKey, 'record key');
+      assertCollectionRecordKey(collection, input.recordKey);
       recordKey = input.recordKey;
     } else if (input.operation === 'put') {
       assertJsonObject(input.record, 'outbox record');
@@ -352,26 +361,38 @@ export class Outbox {
       }
 
       if (input.recordKey !== undefined) {
-        assertRecordKey(input.recordKey, 'record key');
+        assertCollectionRecordKey(collection, input.recordKey);
         if (typeof recordCoordinate === 'string' && recordCoordinate !== input.recordKey) {
           throw new Error('Outbox record key does not match the record coordinates');
         }
         recordKey = input.recordKey;
       } else if (typeof recordCoordinate === 'string') {
-        assertRecordKey(recordCoordinate, 'record key');
+        assertCollectionRecordKey(collection, recordCoordinate);
         recordKey = recordCoordinate;
+      } else if (isMovementCollection(collection)) {
+        // Movement record keys are generated as TIDs below.
       } else {
-        recordKey = this.tids.next();
+        const recordItemKey = (clonedRecord as { itemKey?: unknown }).itemKey;
+        if (typeof recordItemKey !== 'string' || !recordItemKey) {
+          throw new Error(`Outbox ${collection} put requires a record key or itemKey`);
+        }
+        assertRecordKey(recordItemKey, 'item key');
+        recordKey = recordItemKey;
       }
       record = clonedRecord;
     } else {
       throw new Error(`Invalid outbox operation: ${String((input as { operation?: unknown }).operation)}`);
     }
 
+    const generated = await this.issueTids(scope, recordKey === undefined ? 2 : 1);
+    let cursor = 0;
+    if (recordKey === undefined) recordKey = generated[cursor++]!;
+    const id = generated[cursor]!;
+
     const base = {
       version: 1 as const,
-      id: this.tids.next(),
-      collection: input.collection,
+      id,
+      collection,
       recordKey,
       enqueuedAt,
       status: 'pending' as const,
