@@ -187,20 +187,22 @@
     </div>
   {/if}
 
-  {#if view.mode !== 'shared'}
+  {#if view.mode !== 'shared' || view.needsSignIn}
     <div class="connect-block">
       <button
         type="button"
         class="primary-btn full connect-btn"
         on:click={handleConnect}
         disabled={!canConnect || connecting}
-        aria-label={view.mode === 'signed-out'
-          ? 'Sign in again for household sync'
-          : 'Connect account for household sync'}
+        aria-label={connecting
+          ? 'Connecting to household sync'
+          : view.needsSignIn
+            ? 'Sign in again for household sync'
+            : 'Connect account for household sync'}
         aria-describedby={canConnect ? undefined : 'household-sync-unavailable'}
       >
         <Icon name="share" size={18} />
-        {connecting ? 'Connecting…' : view.mode === 'signed-out' ? 'Sign in again' : 'Connect account'}
+        {connecting ? 'Connecting…' : view.needsSignIn ? 'Sign in again' : 'Connect account'}
       </button>
       {#if !canConnect}
         <p id="household-sync-unavailable" class="connect-note">

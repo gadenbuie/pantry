@@ -66,6 +66,7 @@ export interface HouseholdSyncStatusView {
   detail: string;
   showRefresh: boolean;
   canRefresh: boolean;
+  needsSignIn: boolean;
   accountDid: string | null;
   spaceUri: string | null;
   lastSyncLabel: string;
@@ -244,7 +245,8 @@ export function describeHouseholdSyncStatus(
       headline: 'Stored on this device',
       detail: 'Your pantry stays in this browser and works offline. No account is needed unless you turn on household sync.',
       showRefresh: false,
-      canRefresh: false
+      canRefresh: false,
+      needsSignIn: false
     };
   }
 
@@ -256,7 +258,8 @@ export function describeHouseholdSyncStatus(
       headline: 'Signed out — using local-only storage',
       detail: 'Your pantry and any queued changes stay on this device. Sign in again to resume household sync.',
       showRefresh: false,
-      canRefresh: false
+      canRefresh: false,
+      needsSignIn: true
     };
   }
 
@@ -268,7 +271,8 @@ export function describeHouseholdSyncStatus(
       headline: 'Waiting for connection',
       detail: 'Changes stay queued on this device and sync when you reconnect.',
       showRefresh: true,
-      canRefresh: false
+      canRefresh: false,
+      needsSignIn: false
     };
   }
 
@@ -280,7 +284,8 @@ export function describeHouseholdSyncStatus(
       headline: 'Checking for household changes',
       detail: 'Sending queued changes and pulling updates from each member’s PDS.',
       showRefresh: true,
-      canRefresh: false
+      canRefresh: false,
+      needsSignIn: false
     };
   }
 
@@ -289,7 +294,8 @@ export function describeHouseholdSyncStatus(
       ...base,
       ...errorView(errorKind),
       showRefresh: true,
-      canRefresh: true
+      canRefresh: true,
+      needsSignIn: errorKind === 'auth'
     };
   }
 
@@ -300,6 +306,7 @@ export function describeHouseholdSyncStatus(
     headline: 'Household sync is on',
     detail: 'Changes save locally first and sync while the app is open.',
     showRefresh: true,
-    canRefresh: true
+    canRefresh: true,
+    needsSignIn: false
   };
 }

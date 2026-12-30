@@ -33,6 +33,7 @@ test('local-only is the inert default and needs no account', () => {
   assert.equal(view.tone, 'local');
   assert.equal(view.showRefresh, false);
   assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, false);
   assert.equal(view.accountDid, null);
   assert.equal(view.spaceUri, null);
   assert.equal(view.lastSyncLabel, 'Not synced yet');
@@ -49,6 +50,7 @@ test('signed-out falls back to local-only without a refresh action', () => {
   assert.equal(view.badge, 'Local-only');
   assert.equal(view.showRefresh, false);
   assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, true);
   assert.match(view.headline, /Signed out/);
   assert.match(view.detail, /stay on this device/);
 });
@@ -70,6 +72,7 @@ test('connected shared status exposes account, Space, last sync, pending count, 
   assert.equal(view.tone, 'ok');
   assert.equal(view.showRefresh, true);
   assert.equal(view.canRefresh, true);
+  assert.equal(view.needsSignIn, false);
   assert.equal(view.accountDid, 'did:plc:alice');
   assert.equal(view.spaceUri, 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8');
   assert.equal(view.lastSyncLabel, '2 min ago');
@@ -125,6 +128,7 @@ test('error kinds map to distinct non-color-only states that keep local data saf
     assert.match(`${view.headline} ${view.detail}`, copyPattern);
     assert.equal(view.showRefresh, true);
     assert.equal(view.canRefresh, true);
+    assert.equal(view.needsSignIn, errorKind === 'auth');
   }
 });
 
