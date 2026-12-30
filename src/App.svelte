@@ -333,6 +333,7 @@
         onOpenSettings={openSettings}
         onLoadDemo={loadDemo}
         bind:pickMode={pickingShopping}
+        signedIn={authState.phase === 'signed-in'}
       />
     {:else}
       <InsightsView
