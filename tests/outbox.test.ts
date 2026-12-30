@@ -12,6 +12,7 @@ import {
   computeRetryDelay,
   createSingleFlight,
   isOutboxEntryReady,
+  isOutboxEntrySendable,
   isPantryCollection,
   type OutboxEntry
 } from '../src/lib/sync/outbox.ts';
@@ -591,6 +592,81 @@ test('retry metadata is bounded exponential backoff and stops after maxAttempts'
   assert.equal(firstFailure.exhausted, undefined);
   assert.equal(firstFailure.nextAttemptAt, 30_100);
   assert.equal((await patient.listReady(aliceProd, 30_100)).length, 1);
+});
+
+test('recoverable failures never exhaust and requeue resets only recoverable entries', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = 70_000;
+  const outbox = new Outbox({
+    store,
+    now: () => now,
+    random: fixedRandom(4),
+    maxAttempts: 2,
+    baseDelayMs: 100,
+    maxDelayMs: 250
+  });
+  const recoverableEntry = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      recordKey: TID_D,
+      record: movementRecord(now)
+    })
+  );
+  const permanentEntry = requirePut(
+    await outbox.enqueue(aliceProd, {
+      operation: 'put',
+      collection: PANTRY_COLLECTIONS.movement,
+      recordKey: TID_E,
+      record: movementRecord(now)
+    })
+  );
+
+  // Recoverable failures beyond maxAttempts keep bounded backoff and stay usable.
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    await outbox.markInFlight(aliceProd, recoverableEntry.id, now);
+    const failed = await outbox.markFailed(aliceProd, recoverableEntry.id, `transient ${attempt}`, now, {
+      recoverable: true
+    });
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.exhausted, undefined);
+    assert.equal(failed.recoverable, true);
+    assert.equal(failed.attempts, attempt);
+    assert.equal(failed.nextAttemptAt, now + Math.min(250, 100 * 2 ** (attempt - 1)));
+    assert.equal(isOutboxEntryReady(failed, failed.nextAttemptAt!), true);
+    assert.equal(isOutboxEntrySendable(failed), true);
+    now = failed.nextAttemptAt!;
+  }
+  assert.equal(
+    (await outbox.listReady(aliceProd, now)).some((entry) => entry.id === recoverableEntry.id),
+    true,
+    'recoverable entry is ready again after backoff despite exceeding maxAttempts'
+  );
+
+  // Permanent failures still exhaust after maxAttempts and are not sendable.
+  await outbox.markInFlight(aliceProd, permanentEntry.id, now);
+  let permanent = await outbox.markFailed(aliceProd, permanentEntry.id, 'rejected', now);
+  assert.equal(permanent.exhausted, undefined);
+  assert.equal(permanent.recoverable, undefined);
+  now = permanent.nextAttemptAt!;
+  await outbox.markInFlight(aliceProd, permanentEntry.id, now);
+  permanent = await outbox.markFailed(aliceProd, permanentEntry.id, 'rejected again', now);
+  assert.equal(permanent.exhausted, true);
+  assert.equal(isOutboxEntryReady(permanent, Number.MAX_SAFE_INTEGER), false);
+  assert.equal(isOutboxEntrySendable(permanent), false);
+
+  // Requeue clears recoverable backoff/attempts but leaves permanent failures exhausted.
+  now += 10_000;
+  const requeued = await outbox.requeueRecoverable(aliceProd, now);
+  assert.deepEqual(requeued.map((entry) => entry.id), [recoverableEntry.id]);
+  assert.equal(requeued[0]!.status, 'pending');
+  assert.equal(requeued[0]!.attempts, 0);
+  assert.equal(requeued[0]!.nextAttemptAt, now);
+  assert.equal(requeued[0]!.recoverable, undefined);
+  assert.equal(isOutboxEntryReady(requeued[0]!, now), true);
+  const storedPermanent = await outbox.get(aliceProd, permanentEntry.id);
+  assert.equal(storedPermanent?.exhausted, true);
+  assert.equal(storedPermanent?.status, 'failed');
 });
 
 test('failure stays pending for retry and an in-flight crash is recoverable with the same identity', async () => {

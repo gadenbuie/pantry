@@ -55,6 +55,8 @@ type OutboxEntryBase = {
   lastError?: string;
   inFlightUntil?: number;
   exhausted?: boolean;
+  /** True when the last failure was recoverable (auth/transient/rate-limit/cancel). */
+  recoverable?: boolean;
 };
 
 export type OutboxPutEntry = OutboxEntryBase & {
@@ -100,26 +102,56 @@ export function compareOutboxEntries(
   return compareText(a.id, b.id);
 }
 
+export type OutboxMarkFailedOptions = {
+  /**
+   * A recoverable failure (auth, transient, rate-limit, cancel) keeps its
+   * backoff but never consumes the permanent retry budget or becomes
+   * `exhausted`; the entry stays eligible after `nextAttemptAt` and can be
+   * reset immediately with `requeueRecoverable`.
+   */
+  recoverable?: boolean;
+};
+
 /**
  * True when an entry may be attempted at `now`. Entries that already reached
- * `maxAttempts` are never ready, including an entry left `in_flight` by a
+ * `maxAttempts` are never ready, except recoverable failures (which keep
+ * retrying with capped backoff), including an entry left `in_flight` by a
  * crash on its final allowed attempt.
  */
 export function isOutboxEntryReady(
   entry: Pick<
     OutboxEntry,
-    'enqueuedAt' | 'status' | 'attempts' | 'nextAttemptAt' | 'inFlightUntil' | 'exhausted'
+    | 'enqueuedAt'
+    | 'status'
+    | 'attempts'
+    | 'nextAttemptAt'
+    | 'inFlightUntil'
+    | 'exhausted'
+    | 'recoverable'
   >,
   now: number,
   maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS
 ): boolean {
   if (entry.exhausted) return false;
-  if (entry.attempts >= maxAttempts) return false;
+  if (entry.attempts >= maxAttempts && entry.recoverable !== true) return false;
   if (entry.status === 'in_flight') {
     return (entry.inFlightUntil ?? 0) <= now;
   }
   const readyAt = entry.nextAttemptAt ?? entry.enqueuedAt;
   return readyAt <= now;
+}
+
+/**
+ * True while an outbox entry is still expected to reach the transport:
+ * pending, in-flight, failed waiting for a retry, or a recoverable failure.
+ * Permanently exhausted entries are dead and return false, so they neither
+ * loop in the flusher nor pin pull protection at their coordinate.
+ */
+export function isOutboxEntrySendable(
+  entry: Pick<OutboxEntry, 'exhausted' | 'recoverable'>
+): boolean {
+  if (entry.recoverable === true) return true;
+  return entry.exhausted !== true;
 }
 
 /**
@@ -226,6 +258,7 @@ function isOutboxEntry(value: unknown): value is OutboxEntry {
   if (typeof entry.enqueuedAt !== 'number' || !Number.isFinite(entry.enqueuedAt)) return false;
   if (entry.status !== 'pending' && entry.status !== 'in_flight' && entry.status !== 'failed') return false;
   if (typeof entry.attempts !== 'number' || !Number.isInteger(entry.attempts) || entry.attempts < 0) return false;
+  if (entry.recoverable !== undefined && typeof entry.recoverable !== 'boolean') return false;
   if (entry.operation === 'put') {
     if (!entry.record || typeof entry.record !== 'object' || Array.isArray(entry.record)) return false;
   }
@@ -458,19 +491,25 @@ export class Outbox {
     return this.save(scope, updated);
   }
 
-  /** Mark an in-flight attempt failed; it stays queued for a bounded retry. */
+  /**
+   * Mark an in-flight attempt failed. Permanent failures stay queued for a
+   * bounded retry and become `exhausted` after `maxAttempts`; recoverable
+   * failures keep bounded backoff but never exhaust the retry budget.
+   */
   async markFailed(
     scope: SyncScope,
     entryId: string,
     error: unknown,
-    now = this.clock()
+    now = this.clock(),
+    options: OutboxMarkFailedOptions = {}
   ): Promise<OutboxEntry> {
     const entry = await this.requireEntry(scope, entryId);
     if (entry.status !== 'in_flight') {
       throw new Error(`Outbox entry is not in flight: ${entryId}`);
     }
+    const recoverable = options.recoverable === true;
     const attempts = Math.max(1, entry.attempts);
-    const exhausted = attempts >= this.maxAttempts;
+    const exhausted = !recoverable && attempts >= this.maxAttempts;
     const updated: OutboxEntry = {
       ...entry,
       status: 'failed',
@@ -478,17 +517,56 @@ export class Outbox {
       lastError: normalizeError(error)
     };
     delete updated.inFlightUntil;
-    if (exhausted) {
-      updated.exhausted = true;
-      delete updated.nextAttemptAt;
-    } else {
+    if (recoverable) {
+      updated.recoverable = true;
+      delete updated.exhausted;
       updated.nextAttemptAt = now + computeRetryDelay(attempts, {
         baseDelayMs: this.baseDelayMs,
         maxDelayMs: this.maxDelayMs
       });
-      delete updated.exhausted;
+    } else {
+      delete updated.recoverable;
+      if (exhausted) {
+        updated.exhausted = true;
+        delete updated.nextAttemptAt;
+      } else {
+        updated.nextAttemptAt = now + computeRetryDelay(attempts, {
+          baseDelayMs: this.baseDelayMs,
+          maxDelayMs: this.maxDelayMs
+        });
+        delete updated.exhausted;
+      }
     }
     return this.save(scope, updated);
+  }
+
+  /**
+   * Reset failed recoverable entries to pending with a fresh retry budget so
+   * the next flush retries immediately (for example after re-auth, the network
+   * coming back online, or a manual refresh). Permanently failed/exhausted
+   * entries and live in-flight attempts are left untouched.
+   */
+  async requeueRecoverable(
+    scope: SyncScope,
+    now = this.clock()
+  ): Promise<OutboxEntry[]> {
+    const entries = await this.list(scope);
+    const requeued: OutboxEntry[] = [];
+    for (const entry of entries) {
+      if (entry.recoverable !== true || entry.status === 'in_flight') continue;
+      const updated: OutboxEntry = {
+        ...entry,
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: now
+      };
+      delete updated.exhausted;
+      delete updated.inFlightUntil;
+      delete updated.lastError;
+      delete updated.recoverable;
+      requeued.push(await this.save(scope, updated));
+    }
+    return requeued.sort(compareOutboxEntries);
   }
 
   /** Acknowledge success by atomically removing the entry from the outbox. */
@@ -507,7 +585,8 @@ export class Outbox {
     for (const entry of entries) {
       if (entry.status !== 'in_flight') continue;
       if ((entry.inFlightUntil ?? 0) > now) continue;
-      const exhausted = entry.attempts >= this.maxAttempts;
+      const recoverable = entry.recoverable === true;
+      const exhausted = !recoverable && entry.attempts >= this.maxAttempts;
       const updated: OutboxEntry = {
         ...entry,
         status: exhausted ? 'failed' : 'pending'

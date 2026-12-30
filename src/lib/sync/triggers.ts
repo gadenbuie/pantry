@@ -14,7 +14,7 @@ export type TriggerReason = 'launch' | 'foreground' | 'online' | 'interval' | 'm
 export type TriggerPhase = 'flush' | 'pull';
 
 /** Flush pending outbox writes (e.g. `OutboxFlusher.flush`). */
-export type TriggerFlush = () => unknown | Promise<unknown>;
+export type TriggerFlush = (reason: TriggerReason) => unknown | Promise<unknown>;
 
 /** Pull remote records (e.g. `pullSharedPantry` wrapped with its options). */
 export type TriggerPull = () => unknown | Promise<unknown>;
@@ -43,6 +43,13 @@ export interface TriggerOptions {
   mode?: TriggerSyncMode;
   /** Flush pending local writes before pulling; defaults to a no-op. */
   flush?: TriggerFlush;
+  /**
+   * Reset recoverable failed outbox entries before flushing on recovery or
+   * explicit triggers (launch, foreground, online, mode, manual), never the
+   * gentle interval poll. Wire to `OutboxFlusher.requeueRecoverable` or pass
+   * `{ requeueRecoverable: true }` to `OutboxFlusher.flush` in the adapter.
+   */
+  requeueRecoverable?: () => unknown | Promise<unknown>;
   /** Pull remote changes; defaults to a no-op. */
   pull?: TriggerPull;
   /** Foreground polling interval in ms; defaults to 45 s (proposal: 30–60 s). */
@@ -122,7 +129,7 @@ function assertInterval(intervalMs: unknown): asserts intervalMs is number {
  * sync, realtime socket, push registration, or server component here.
  */
 export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
-  const { environment, flush, pull, onError } = options;
+  const { environment, flush, requeueRecoverable, pull, onError } = options;
   const intervalMs = options.intervalMs ?? DEFAULT_TRIGGER_INTERVAL_MS;
   assertInterval(intervalMs);
   let mode: TriggerSyncMode = options.mode ?? 'signed-out';
@@ -177,7 +184,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
 
   async function runPhase(
     phase: TriggerPhase,
-    task: TriggerFlush | TriggerPull | undefined
+    task: (() => unknown | Promise<unknown>) | undefined
   ): Promise<TriggerPhaseResult | null> {
     if (!task) return null;
     try {
@@ -189,6 +196,15 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
     }
   }
 
+  function runFlush(reason: TriggerReason): Promise<TriggerPhaseResult | null> {
+    const shouldRequeue = reason !== 'interval' && requeueRecoverable !== undefined;
+    if (!flush && !shouldRequeue) return Promise.resolve(null);
+    return runPhase('flush', async () => {
+      if (shouldRequeue) await requeueRecoverable?.();
+      return flush ? await flush(reason) : undefined;
+    });
+  }
+
   function run(reason: TriggerReason): Promise<TriggerCycleResult | null> {
     if (disposed || !started || !isEligible()) return Promise.resolve(null);
     if (flight.isActive && cyclePaused) queuedReason = reason;
@@ -198,7 +214,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
       cyclePaused = false;
       const result: TriggerCycleResult = {
         reason,
-        flush: await runPhase('flush', flush),
+        flush: await runFlush(reason),
         pull: null
       };
       if (!disposed && started && isEligible()) {

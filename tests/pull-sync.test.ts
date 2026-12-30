@@ -869,6 +869,97 @@ test('own pending outbox writes are not overwritten, deleted, or duplicated by p
   );
 });
 
+test('recoverable failed outbox entries protect pull until recovery, while permanent exhausted entries do not pin', async () => {
+  const store = new InMemoryKeyValueStore();
+  const now = 1_700_000_000_000;
+  const repo = createSharedPantryRepository({ store, scope: prodAlice, now: () => now });
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Old Oats', updatedAt: 500 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    CORN_KEY,
+    itemWire({ itemKey: CORN_KEY, barcode: '96385074', name: 'Old Corn', updatedAt: 500 })
+  );
+  assert.equal((await repo.updateItem(OATS_KEY, { name: 'Local Oats' })).ok, true);
+  assert.equal((await repo.updateItem(CORN_KEY, { name: 'Local Corn' })).ok, true);
+
+  const outbox = new Outbox({ store, now: () => now, maxAttempts: 1 });
+  const entries = await outbox.list(prodAlice);
+  const oatsEntry = entries.find((entry) => entry.recordKey === OATS_KEY)!;
+  const cornEntry = entries.find((entry) => entry.recordKey === CORN_KEY)!;
+  await outbox.markInFlight(prodAlice, oatsEntry.id, now);
+  const recoverable = await outbox.markFailed(
+    prodAlice,
+    oatsEntry.id,
+    'auth paused',
+    now,
+    { recoverable: true }
+  );
+  assert.equal(recoverable.exhausted, undefined);
+  await outbox.markInFlight(prodAlice, cornEntry.id, now);
+  const permanent = await outbox.markFailed(prodAlice, cornEntry.id, 'rejected', now);
+  assert.equal(permanent.exhausted, true);
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats', updatedAt: 1000 })),
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Server Corn',
+        updatedAt: 1000
+      })
+    )
+  ]);
+  const first = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(first.status, 'ok');
+  assert.equal(first.protected, 1, 'only the recoverable failed entry protects its coordinate');
+  const oatsAfterFirst = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!)
+  );
+  assert.equal((oatsAfterFirst?.record as WireItemRecord).name, 'Local Oats');
+  const cornAfterFirst = parseCachedSpaceRecord(
+    JSON.parse((await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, CORN_KEY)))!)
+  );
+  assert.equal(
+    (cornAfterFirst?.record as WireItemRecord).name,
+    'Server Corn',
+    'permanently exhausted outbox entry does not pin pull protection'
+  );
+
+  // After the recoverable write finally syncs and is acked, pull is no longer blocked.
+  await outbox.ack(prodAlice, oatsEntry.id);
+  transport.setCollection(ALICE, PANTRY_ITEM_NSID, [
+    listed(ALICE, OATS_KEY, itemWire({ name: 'Server Oats 2', updatedAt: 2000 })),
+    listed(
+      ALICE,
+      CORN_KEY,
+      itemWire({
+        itemKey: CORN_KEY,
+        barcode: '96385074',
+        name: 'Server Corn',
+        updatedAt: 1000
+      })
+    )
+  ]);
+  const second = await pull(store, transport, { onRefold: () => repo.refresh() });
+  assert.equal(second.status, 'ok');
+  assert.equal(second.protected, 0);
+  assert.equal(second.upserted, 1);
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Server Oats 2');
+});
+
 test('pull only touches cache records in its own profile/account/Space scope', async () => {
   const store = new InMemoryKeyValueStore();
   await putCached(store, devAlice, ALICE, CORN_KEY, itemWire({ itemKey: CORN_KEY, name: 'Dev Corn' }));
