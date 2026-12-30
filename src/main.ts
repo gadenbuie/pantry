@@ -1,6 +1,7 @@
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { startAppLaunchAuth } from './lib/atproto/init';
+import { createPwaUpdateController } from './lib/pwaUpdate';
 import './app.css';
 
 // Prevent iOS double-tap-to-zoom on rapid +/- taps without disabling pinch zoom.
@@ -20,8 +21,21 @@ startAppLaunchAuth().ready.catch(() => {
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      // Offline caching is optional enhancement.
+    const updates = createPwaUpdateController({
+      serviceWorker: navigator.serviceWorker,
+      isVisible: () => document.visibilityState === 'visible',
+      onVisibilityChange: (listener) => {
+        document.addEventListener('visibilitychange', listener);
+        return () => document.removeEventListener('visibilitychange', listener);
+      },
+      onFocus: (listener) => {
+        window.addEventListener('focus', listener);
+        return () => window.removeEventListener('focus', listener);
+      },
+      reload: () => window.location.reload()
+    });
+    void updates.start().catch(() => {
+      // Offline caching and update checks are optional enhancements.
     });
   });
 }
