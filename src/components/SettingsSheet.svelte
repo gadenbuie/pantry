@@ -6,9 +6,16 @@
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
+  import HouseholdSyncSection from './HouseholdSyncSection.svelte';
+  import type { HouseholdSyncService, HouseholdSyncSnapshot } from '../lib/sync/status';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
+  // Optional household sync wiring; absent props keep Settings inert local-only.
+  export let syncService: HouseholdSyncService | null = null;
+  export let syncSnapshot: HouseholdSyncSnapshot | null = null;
+  export let onConnectSync: (() => void | Promise<void>) | null = null;
+  export let onRefreshSync: (() => unknown | Promise<unknown>) | null = null;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -91,6 +98,13 @@
       <p>Quantities and history stay in this browser's local storage. Only barcode numbers and product searches are sent to product lookup services.</p>
     </div>
   </div>
+
+  <HouseholdSyncSection
+    service={syncService}
+    snapshot={syncSnapshot}
+    onConnect={onConnectSync}
+    onRefresh={onRefreshSync}
+  />
 
   <h3>Backup & restore</h3>
   <p class="section-note">Use a backup to move your pantry to another phone or keep a copy of your records.</p>

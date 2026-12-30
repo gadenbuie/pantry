@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LOCAL_ONLY_HOUSEHOLD_SYNC,
+  countPendingOutboxEntries,
+  describeHouseholdSyncStatus,
+  formatLastSync,
+  pendingOutboxLabel,
+  type HouseholdSyncSnapshot
+} from '../src/lib/sync/status.ts';
+
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+
+type EntryShape = Parameters<typeof countPendingOutboxEntries>[0][number];
+
+function entry(overrides: Partial<EntryShape> = {}): EntryShape {
+  return {
+    status: 'pending',
+    attempts: 0,
+    inFlightUntil: undefined,
+    exhausted: false,
+    recoverable: false,
+    ...overrides
+  };
+}
+
+test('local-only is the inert default and needs no account', () => {
+  const view = describeHouseholdSyncStatus({ ...LOCAL_ONLY_HOUSEHOLD_SYNC }, NOW);
+  assert.equal(view.mode, 'local-only');
+  assert.equal(view.badge, 'Local-only');
+  assert.equal(view.tone, 'local');
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.accountDid, null);
+  assert.equal(view.spaceUri, null);
+  assert.equal(view.lastSyncLabel, 'Not synced yet');
+  assert.equal(view.pendingLabel, '0 changes');
+  assert.match(view.detail, /No account is needed/);
+});
+
+test('signed-out falls back to local-only without a refresh action', () => {
+  const view = describeHouseholdSyncStatus(
+    { mode: 'signed-out', accountDid: null, spaceUri: null, pendingOutboxCount: 2 },
+    NOW
+  );
+  assert.equal(view.mode, 'signed-out');
+  assert.equal(view.badge, 'Local-only');
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.match(view.headline, /Signed out/);
+  assert.match(view.detail, /stay on this device/);
+});
+
+test('connected shared status exposes account, Space, last sync, pending count, and refresh', () => {
+  const view = describeHouseholdSyncStatus(
+    {
+      mode: 'shared',
+      online: true,
+      accountDid: 'did:plc:alice',
+      spaceUri: 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8',
+      lastSyncAt: NOW - 120_000,
+      pendingOutboxCount: 3
+    },
+    NOW
+  );
+  assert.equal(view.mode, 'shared');
+  assert.equal(view.badge, 'Connected');
+  assert.equal(view.tone, 'ok');
+  assert.equal(view.showRefresh, true);
+  assert.equal(view.canRefresh, true);
+  assert.equal(view.accountDid, 'did:plc:alice');
+  assert.equal(view.spaceUri, 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3j2k4l5m6n7o8');
+  assert.equal(view.lastSyncLabel, '2 min ago');
+  assert.equal(view.pendingLabel, '3 changes');
+});
+
+test('offline shared status keeps queued changes but disables refresh', () => {
+  for (const snapshot of [
+    { mode: 'shared', online: false, pendingOutboxCount: 2 } as HouseholdSyncSnapshot,
+    { mode: 'shared', online: true, errorKind: 'offline' } as HouseholdSyncSnapshot
+  ]) {
+    const view = describeHouseholdSyncStatus(snapshot, NOW);
+    assert.equal(view.badge, 'Offline');
+    assert.equal(view.tone, 'warn');
+    assert.equal(view.showRefresh, true);
+    assert.equal(view.canRefresh, false);
+    assert.match(view.detail, /queued on this device/);
+  }
+});
+
+test('in-flight refresh shows syncing state and disables the manual button', () => {
+  const view = describeHouseholdSyncStatus(
+    { mode: 'shared', online: true, busy: true, pendingOutboxCount: 1 },
+    NOW
+  );
+  assert.equal(view.badge, 'Syncing');
+  assert.equal(view.tone, 'busy');
+  assert.equal(view.showRefresh, true);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.pendingLabel, '1 change');
+});
+
+test('error kinds map to distinct non-color-only states that keep local data safe', () => {
+  const cases: Array<[HouseholdSyncSnapshot['errorKind'], string, RegExp]> = [
+    ['auth', 'Sign-in needed', /sign in again/i],
+    ['access', 'Access changed', /no longer be a member/i],
+    ['config', 'Setup issue', /local-only use is unaffected/i],
+    ['transient', 'Sync issue', /Couldn’t sync right now/i],
+    [undefined, 'Sync issue', /Couldn’t refresh household sync/i]
+  ];
+  for (const [errorKind, badge, copyPattern] of cases) {
+    const view = describeHouseholdSyncStatus(
+      {
+        mode: 'shared',
+        online: true,
+        errorKind,
+        error: errorKind === undefined ? 'Unexpected failure' : null
+      },
+      NOW
+    );
+    assert.equal(view.badge, badge);
+    assert.equal(view.tone, 'error');
+    assert.match(`${view.headline} ${view.detail}`, copyPattern);
+    assert.equal(view.showRefresh, true);
+    assert.equal(view.canRefresh, true);
+  }
+});
+
+test('countPendingOutboxEntries counts sendable entries only', () => {
+  const entries: EntryShape[] = [
+    entry({ status: 'pending' }),
+    entry({ status: 'in_flight', attempts: 1, inFlightUntil: NOW + 5_000 }),
+    entry({ status: 'failed', attempts: 2, recoverable: true, exhausted: true }),
+    entry({ status: 'failed', attempts: 2, exhausted: false }),
+    entry({ status: 'failed', attempts: 5, exhausted: true }),
+    entry({ status: 'in_flight', attempts: 5, inFlightUntil: NOW - 1 })
+  ];
+  assert.equal(countPendingOutboxEntries(entries, NOW), 4);
+  assert.equal(countPendingOutboxEntries([], NOW), 0);
+});
+
+test('pendingOutboxLabel pluralizes and clamps invalid input', () => {
+  assert.equal(pendingOutboxLabel(0), '0 changes');
+  assert.equal(pendingOutboxLabel(1), '1 change');
+  assert.equal(pendingOutboxLabel(4), '4 changes');
+  assert.equal(pendingOutboxLabel(-3), '0 changes');
+  assert.equal(pendingOutboxLabel(Number.NaN), '0 changes');
+  assert.equal(pendingOutboxLabel(2.9), '2 changes');
+});
+
+test('formatLastSync handles missing, recent, and older timestamps deterministically', () => {
+  assert.equal(formatLastSync(null, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(undefined, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(0, NOW), 'Not synced yet');
+  assert.equal(formatLastSync(NOW + 5_000, NOW), 'Just now');
+  assert.equal(formatLastSync(NOW - 10_000, NOW), 'Just now');
+  assert.equal(formatLastSync(NOW - 60_000, NOW), '1 min ago');
+  assert.equal(formatLastSync(NOW - 59 * 60_000, NOW), '59 min ago');
+  assert.equal(formatLastSync(NOW - 60 * 60_000, NOW), '1 hr ago');
+  assert.equal(formatLastSync(NOW - 23 * 60 * 60_000, NOW), '23 hr ago');
+  assert.equal(formatLastSync(NOW - 24 * 60 * 60_000, NOW), 'Yesterday');
+  assert.equal(formatLastSync(NOW - 3 * 24 * 60 * 60_000, NOW), '3 days ago');
+});

@@ -1,0 +1,336 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Icon from './Icon.svelte';
+  import {
+    LOCAL_ONLY_HOUSEHOLD_SYNC,
+    describeHouseholdSyncStatus,
+    type HouseholdSyncService,
+    type HouseholdSyncSnapshot
+  } from '../lib/sync/status';
+
+  /**
+   * Injectable service/hook boundary. With no service or hooks this section is
+   * inert local-only: it reads no network, launches no OAuth flow, and never
+   * touches pantry data.
+   */
+  export let service: HouseholdSyncService | null = null;
+  /** Direct snapshot for previews/tests or parent-owned state when no service is supplied. */
+  export let snapshot: HouseholdSyncSnapshot | null = null;
+  /** Opt-in connect/sign-in entry hook; defaults to `service.connect`. */
+  export let onConnect: (() => void | Promise<void>) | null = null;
+  /** Manual refresh hook; defaults to `service.refresh`. */
+  export let onRefresh: (() => unknown | Promise<unknown>) | null = null;
+  /** Injectable clock for deterministic last-sync text; defaults to now. */
+  export let now: number | null = null;
+
+  let current: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
+  let refreshing = false;
+  let connecting = false;
+  let connectError: string | null = null;
+  let destroyed = false;
+
+  $: if (!service && snapshot) current = snapshot;
+  $: view = describeHouseholdSyncStatus(
+    { ...current, busy: current.busy === true || refreshing },
+    now ?? Date.now()
+  );
+  $: canConnect = typeof onConnect === 'function' || typeof service?.connect === 'function';
+  $: hasRefresh = typeof onRefresh === 'function' || typeof service?.refresh === 'function';
+
+  function errorMessage(error: unknown): string {
+    return error instanceof Error && error.message ? error.message : 'Something went wrong.';
+  }
+
+  function isSnapshot(value: unknown): value is HouseholdSyncSnapshot {
+    if (!value || typeof value !== 'object') return false;
+    const mode = (value as { mode?: unknown }).mode;
+    return mode === 'local-only' || mode === 'signed-out' || mode === 'shared';
+  }
+
+  async function reload(): Promise<boolean> {
+    if (!service) return true;
+    try {
+      const next = await service.load();
+      if (!destroyed && next) current = next;
+      return true;
+    } catch (error) {
+      if (!destroyed) {
+        current = { ...current, errorKind: current.errorKind ?? 'unknown', error: errorMessage(error) };
+      }
+      return false;
+    }
+  }
+
+  onMount(() => {
+    if (!service) {
+      if (snapshot) current = snapshot;
+      return;
+    }
+    const unsubscribe = service.subscribe?.(() => {
+      void reload();
+    });
+    void reload();
+    return () => {
+      destroyed = true;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  });
+
+  async function handleRefresh() {
+    if (refreshing || !hasRefresh) return;
+    refreshing = true;
+    try {
+      let next: HouseholdSyncSnapshot | void = undefined;
+      if (onRefresh) {
+        const result = await onRefresh();
+        if (isSnapshot(result)) next = result;
+      } else if (service?.refresh) {
+        next = await service.refresh();
+      }
+      if (destroyed) return;
+      if (next) {
+        current = next;
+      } else {
+        const loaded = await reload();
+        if (!destroyed && loaded) {
+          current = {
+            ...current,
+            lastSyncAt: now ?? Date.now(),
+            errorKind: null,
+            error: null,
+            busy: false
+          };
+        }
+      }
+    } catch (error) {
+      if (!destroyed) {
+        current = { ...current, busy: false, errorKind: 'unknown', error: errorMessage(error) };
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function handleConnect() {
+    if (connecting) return;
+    connecting = true;
+    connectError = null;
+    try {
+      if (onConnect) await onConnect();
+      else if (service?.connect) await service.connect();
+      else return;
+      if (!destroyed) await reload();
+    } catch (error) {
+      if (!destroyed) connectError = errorMessage(error);
+    } finally {
+      connecting = false;
+    }
+  }
+</script>
+
+<section class="household-sync" aria-labelledby="household-sync-title">
+  <div class="sync-head">
+    <h3 id="household-sync-title">Household sync</h3>
+    <span class="sync-badge {view.tone}">{view.badge}</span>
+  </div>
+  <p class="section-note">
+    Optional shared pantry across household phones using AT Protocol. Local-only stays offline and needs no account.
+  </p>
+
+  {#if view.mode === 'shared'}
+    <div class="sync-card" aria-live="polite">
+      <div class="sync-summary">
+        <div
+          class="sync-icon"
+          class:warn={view.tone === 'warn'}
+          class:error={view.tone === 'error'}
+          aria-hidden="true"
+        >
+          <Icon
+            name={view.tone === 'error' ? 'alert' : view.tone === 'warn' ? 'clock' : 'check-circle'}
+            size={21}
+          />
+        </div>
+        <div class="sync-copy">
+          <strong>{view.headline}</strong>
+          <p>{view.detail}</p>
+        </div>
+      </div>
+
+      <dl class="sync-details">
+        <div>
+          <dt>Account DID</dt>
+          <dd class="mono">{view.accountDid ?? 'Not signed in'}</dd>
+        </div>
+        <div>
+          <dt>Household Space</dt>
+          <dd class="mono">{view.spaceUri ?? 'Not connected'}</dd>
+        </div>
+        <div>
+          <dt>Last sync</dt>
+          <dd>{view.lastSyncLabel}</dd>
+        </div>
+        <div>
+          <dt>Waiting to sync</dt>
+          <dd>{view.pendingLabel}</dd>
+        </div>
+      </dl>
+
+      {#if view.showRefresh}
+        <button
+          type="button"
+          class="secondary-btn full refresh-btn"
+          on:click={handleRefresh}
+          disabled={!view.canRefresh || refreshing || !hasRefresh}
+          aria-label="Refresh household sync"
+        >
+          <Icon name="refresh" size={18} />
+          {refreshing || current.busy ? 'Refreshing…' : 'Refresh now'}
+        </button>
+      {/if}
+    </div>
+  {:else}
+    <div class="local-card">
+      <div class="sync-icon" aria-hidden="true">
+        <Icon name="archive" size={21} />
+      </div>
+      <div class="sync-copy">
+        <strong>{view.headline}</strong>
+        <p>{view.detail}</p>
+      </div>
+    </div>
+  {/if}
+
+  {#if view.mode !== 'shared'}
+    <div class="connect-block">
+      <button
+        type="button"
+        class="primary-btn full connect-btn"
+        on:click={handleConnect}
+        disabled={!canConnect || connecting}
+        aria-label={view.mode === 'signed-out'
+          ? 'Sign in again for household sync'
+          : 'Connect account for household sync'}
+        aria-describedby={canConnect ? undefined : 'household-sync-unavailable'}
+      >
+        <Icon name="share" size={18} />
+        {connecting ? 'Connecting…' : view.mode === 'signed-out' ? 'Sign in again' : 'Connect account'}
+      </button>
+      {#if !canConnect}
+        <p id="household-sync-unavailable" class="connect-note">
+          Account sign-in and household setup aren’t connected on this device yet. Local-only mode is unchanged.
+        </p>
+      {/if}
+      {#if connectError}
+        <p class="connect-error" role="alert">
+          Couldn’t connect: {connectError} Your local pantry is unchanged.
+        </p>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Mount points for later Settings sync flows (4.1.2 authority, 4.1.3 join, 4.1.4 seed, 4.1.5 leave). -->
+  <div class="sync-flows">
+    <slot name="authority" />
+    <slot name="join" />
+    <slot name="seed" />
+    <slot name="leave" />
+  </div>
+
+  <div class="sync-privacy">
+    <div class="privacy-icon" aria-hidden="true">
+      <Icon name="archive" size={21} />
+    </div>
+    <div>
+      <strong>Privacy and your PDS</strong>
+      <p>
+        Synced records — items, stock changes, and shopping picks — are stored in the household Space on
+        each member’s own PDS (personal data server). The PDS host can read them; there is no end-to-end
+        encryption in v1. Your household can choose which PDS provider to use.
+      </p>
+      <p>Local-only mode needs no account and keeps everything in this browser.</p>
+    </div>
+  </div>
+</section>
+
+<style>
+  .household-sync { margin-top: 22px; }
+  .sync-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+  h3 { margin: 0; font-size: 0.92rem; color: var(--ink); }
+  .sync-badge {
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    padding: 4px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .sync-badge.local, .sync-badge.ok, .sync-badge.busy { background: #dceaf3; color: var(--petrol); }
+  .sync-badge.warn { background: #fff2cf; color: #5c3b05; }
+  .sync-badge.error { background: #fbe6e1; color: #9e3526; }
+  .section-note { margin: 0 0 12px; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
+  .sync-card, .local-card { background: #eef5f9; border: 0; border-radius: 16px; padding: 14px; }
+  .sync-card { display: flex; flex-direction: column; gap: 12px; }
+  .local-card { display: flex; align-items: flex-start; gap: 12px; }
+  .sync-summary { display: flex; align-items: flex-start; gap: 12px; }
+  .sync-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: #dceaf3;
+    color: var(--petrol);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .sync-icon.warn { background: #f7e4b5; color: #75500c; }
+  .sync-icon.error { background: #fbe1dc; color: #9e3526; }
+  .sync-copy { min-width: 0; }
+  .sync-copy strong { display: block; font-size: 0.92rem; color: var(--ink); }
+  .sync-copy p { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+  .sync-details {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #ffffff;
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .sync-details > div { display: flex; align-items: baseline; gap: 10px; font-size: 0.77rem; }
+  .sync-details dt { width: 104px; flex-shrink: 0; color: var(--muted); }
+  .sync-details dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+  .sync-details dd.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; }
+  .refresh-btn { min-height: 48px; width: 100%; }
+  .connect-block { margin-top: 10px; }
+  .connect-btn { min-height: 48px; }
+  .connect-note, .connect-error { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
+  .connect-error { color: #9e3526; }
+  .sync-flows { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .sync-flows:empty { display: none; }
+  .sync-privacy {
+    display: flex;
+    gap: 12px;
+    background: #eef5f9;
+    border: 0;
+    border-radius: 16px;
+    padding: 14px;
+    margin-top: 12px;
+  }
+  .privacy-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: #dceaf3;
+    color: var(--petrol);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .sync-privacy strong { font-size: 0.92rem; color: var(--ink); }
+  .sync-privacy p { margin: 4px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+  @media (max-width: 360px) {
+    .sync-details > div { flex-direction: column; gap: 1px; }
+    .sync-details dt { width: auto; }
+  }
+</style>
