@@ -238,6 +238,18 @@ export function describeHouseholdSyncStatus(
   };
 
   if (mode === 'local-only') {
+    if (hasError) {
+      return {
+        ...base,
+        badge: 'Sync issue',
+        tone: 'error',
+        headline: 'Couldn’t read household sync status',
+        detail: 'Household sync status is unavailable right now. Your pantry still works locally and stays in this browser.',
+        showRefresh: false,
+        canRefresh: false,
+        needsSignIn: false
+      };
+    }
     return {
       ...base,
       badge: 'Local-only',

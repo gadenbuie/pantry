@@ -175,9 +175,17 @@
       {/if}
     </div>
   {:else}
-    <div class="local-card">
-      <div class="sync-icon" aria-hidden="true">
-        <Icon name="archive" size={21} />
+    <div class="local-card" aria-live="polite">
+      <div
+        class="sync-icon"
+        class:warn={view.tone === 'warn'}
+        class:error={view.tone === 'error'}
+        aria-hidden="true"
+      >
+        <Icon
+          name={view.tone === 'error' ? 'alert' : view.tone === 'warn' ? 'clock' : 'archive'}
+          size={21}
+        />
       </div>
       <div class="sync-copy">
         <strong>{view.headline}</strong>

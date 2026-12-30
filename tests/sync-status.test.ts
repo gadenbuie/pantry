@@ -42,6 +42,21 @@ test('local-only is the inert default and needs no account', () => {
   assert.match(view.detail, /No account is needed/);
 });
 
+test('local-only initial load failure surfaces a status issue while local pantry stays usable', () => {
+  const view = describeHouseholdSyncStatus(
+    { ...LOCAL_ONLY_HOUSEHOLD_SYNC, errorKind: 'unknown', error: 'Storage unavailable' },
+    NOW
+  );
+  assert.equal(view.mode, 'local-only');
+  assert.equal(view.badge, 'Sync issue');
+  assert.equal(view.tone, 'error');
+  assert.match(view.headline, /Couldn’t read household sync status/);
+  assert.match(view.detail, /pantry still works locally/i);
+  assert.equal(view.showRefresh, false);
+  assert.equal(view.canRefresh, false);
+  assert.equal(view.needsSignIn, false);
+});
+
 test('signed-out falls back to local-only without a refresh action', () => {
   const view = describeHouseholdSyncStatus(
     { mode: 'signed-out', accountDid: null, spaceUri: null, pendingOutboxCount: 2 },
