@@ -136,7 +136,11 @@
     getAuthService: () => authService,
     ensureAuthService: () => ensureSettingsServices(),
     getSyncSnapshot: () => syncSnapshot,
-    getAuthState: () => authState
+    getAuthState: () => authState,
+    ensureSpaceService: () => {
+      ensureSettingsServices();
+      return spaceService;
+    }
   });
 
   onMount(() => {
@@ -185,6 +189,7 @@
     });
     const handleOnline = () => {
       void appWiring.retryFailedRestore();
+      void appWiring.reconnectHouseholdSpace();
     };
     window.addEventListener('online', handleOnline);
     return () => {

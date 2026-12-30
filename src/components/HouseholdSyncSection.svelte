@@ -305,8 +305,11 @@
   }
 
   async function handleJoinApproved(context: JoinApprovalContext): Promise<void> {
+    const authorityReconnect = context?.did === context?.invite?.authority;
     if (onJoinApproved) await onJoinApproved(context);
-    offerSeedChoice('member', `${context?.invite?.spaceUri ?? ''}|${context?.did ?? ''}`);
+    if (!authorityReconnect) {
+      offerSeedChoice('member', `${context?.invite?.spaceUri ?? ''}|${context?.did ?? ''}`);
+    }
   }
 
   async function handleLeft(): Promise<void> {

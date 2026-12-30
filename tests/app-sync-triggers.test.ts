@@ -60,7 +60,12 @@ import {
   type TransportRecord,
   type TransportRecordPage
 } from '../src/lib/atproto/transport.ts';
-import type { SpaceWriter } from '../src/lib/atproto/space.ts';
+import {
+  parseSpaceUri,
+  type ListedSpace,
+  type SpaceService,
+  type SpaceWriter
+} from '../src/lib/atproto/space.ts';
 import { PANTRY_RECORD_COLLECTIONS } from '../src/lib/shared/records.ts';
 
 const ALICE = 'did:plc:alice';
@@ -1340,7 +1345,9 @@ class FakeWiringAuth implements AuthSessionService {
   }
 }
 
-function makeAppWiringHarness() {
+function makeAppWiringHarness(
+  extra: { ensureSpaceService?: () => SpaceService | null } = {}
+) {
   const env = installFakeLocalStorage();
   const active = createActiveRepository({
     profile: 'prod',
@@ -1366,7 +1373,8 @@ function makeAppWiringHarness() {
     getAuthService: () => auth,
     ensureAuthService: () => auth,
     getSyncSnapshot: () => ({ ...LOCAL_ONLY_HOUSEHOLD_SYNC, ...active.getStatus(), ...snapshotOverride }),
-    getAuthState: () => handle.getState()
+    getAuthState: () => handle.getState(),
+    ...(extra.ensureSpaceService ? { ensureSpaceService: extra.ensureSpaceService } : {})
   });
   return {
     env,
@@ -1475,6 +1483,86 @@ test('App wiring adopts signed-in initialize sessions, persists DID, and rejects
   } finally {
     harness.dispose();
   }
+});
+
+test('fresh sign-in rediscovers and reconnects an existing authority household Space', async () => {
+  const ownedSpaceUri = `at:space/${ALICE}/xyz.grrrck.pantry.space/3jzfcijpj2z2a`;
+  const listed: ListedSpace[] = [
+    {
+      ...parseSpaceUri(`at:space/${BOB}/xyz.grrrck.pantry.space/3jzfcijpj2z2b`),
+      repoRev: '3jzfcijpj2z2y',
+      spaceRev: null
+    },
+    { ...parseSpaceUri(ownedSpaceUri), repoRev: null, spaceRev: '3jzfcijpj2z2x' }
+  ];
+  const listCalls: Array<{ did: string }> = [];
+  const spaceService = {
+    async listSpaces(agent: SpaceAgentLike) {
+      listCalls.push({ did: agent.did });
+      return listed;
+    }
+  } as unknown as SpaceService;
+  const harness = makeAppWiringHarness({ ensureSpaceService: () => spaceService });
+  try {
+    harness.handle.adoptSignedInSession(pantryProfile(ALICE), 'restore');
+    await harness.wiring.applyAuthState(harness.handle.getState());
+    assert.deepEqual(listCalls, [{ did: ALICE }]);
+    assert.equal(harness.active.getStatus().mode, 'shared');
+    assert.equal(harness.active.getStatus().spaceUri, ownedSpaceUri);
+    assert.equal(harness.active.getStatus().accountDid, ALICE);
+    assert.equal(
+      readSavedHouseholdSpace('prod', harness.env.localStorage),
+      ownedSpaceUri,
+      'rediscovered Space is remembered for the next launch'
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('fresh sign-in without any Pantry Space stays local-only and discovery failures stay harmless', async () => {
+  let spaces: ListedSpace[] = [];
+  let fail = false;
+  const spaceService = {
+    async listSpaces() {
+      if (fail) throw new Error('offline');
+      return spaces;
+    }
+  } as unknown as SpaceService;
+  const harness = makeAppWiringHarness({ ensureSpaceService: () => spaceService });
+  try {
+    harness.handle.adoptSignedInSession(pantryProfile(ALICE), 'restore');
+    await harness.wiring.applyAuthState(harness.handle.getState());
+    assert.equal(harness.active.getStatus().mode, 'local-only');
+    assert.equal(harness.active.getStatus().accountDid, ALICE);
+    assert.equal(readSavedHouseholdSpace('prod', harness.env.localStorage), null);
+
+    fail = true;
+    assert.equal(await harness.wiring.reconnectHouseholdSpace(), false);
+    assert.equal(harness.active.getStatus().mode, 'local-only');
+    assert.equal(harness.active.getStatus().errorKind, null);
+
+    // A later online retry discovers a Space once the PDS is reachable.
+    fail = false;
+    spaces = [
+      {
+        ...parseSpaceUri(`at:space/${ALICE}/xyz.grrrck.pantry.space/3jzfcijpj2z2a`),
+        repoRev: null,
+        spaceRev: '3jzfcijpj2z2a'
+      }
+    ];
+    assert.equal(await harness.wiring.reconnectHouseholdSpace(), true);
+    assert.equal(harness.active.getStatus().mode, 'shared');
+    assert.equal(harness.active.getStatus().spaceUri, spaces[0]?.uri);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('App wires Space rediscovery on launch auth apply and online retry', () => {
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(app, /ensureSpaceService: \(\) => \{[\s\S]*?ensureSettingsServices\(\);[\s\S]*?return spaceService;/);
+  assert.match(app, /void appWiring\.reconnectHouseholdSpace\(\);/);
 });
 
 test('standalone authority sign-in starts OAuth and failed redirects clear stale launch auth state', async () => {

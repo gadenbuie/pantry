@@ -762,6 +762,24 @@ test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows D
   );
 });
 
+test('JoinSpaceFlow treats the signed-in Space authority as owner reconnect instead of pending member', () => {
+  const source = readFileSync(
+    new URL('../src/components/JoinSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /\$: inviteAuthority = Boolean\(signedIn && sessionDid && invite && invite\.authority === sessionDid\)/);
+  assert.match(source, /const isAuthority = currentDid === currentInvite\.authority;/);
+  assert.match(
+    source,
+    /const isAuthority = currentDid === currentInvite\.authority;[\s\S]*?if \(isAuthority\)[\s\S]*?authorityReconnect = true;[\s\S]*?status: 'approved'[\s\S]*?else if \(checker\)[\s\S]*?else if \(service && checkAgent\)/,
+    'authority check runs before writer-set pending checks'
+  );
+  assert.match(source, /You’re the household authority/);
+  assert.match(source, /Reconnecting this device to it now/);
+  assert.match(source, /You’re signed in as the Space authority/);
+  assert.match(source, /inviteAuthority && approvalStatus === 'approved'/);
+});
+
 test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectable props', () => {
   const section = readFileSync(
     new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),

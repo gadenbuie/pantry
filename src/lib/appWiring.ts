@@ -1,4 +1,10 @@
-import type { CreatedSpace } from './atproto/space.ts';
+import {
+  selectPantrySpace,
+  type CreatedSpace,
+  type ListedSpace,
+  type SpaceAgentLike,
+  type SpaceService
+} from './atproto/space.ts';
 import type { JoinApprovalContext } from './atproto/invite.ts';
 import {
   clearSavedAuthDid,
@@ -64,6 +70,8 @@ export interface AppWiringOptions {
   clearSavedAuth?: () => void;
   saveAuth?: (did: string) => void | boolean;
   recoverSharedAuth?: (options: SharedAuthRecoveryOptions) => Promise<void>;
+  /** Lazily provides the Space service used to rediscover an existing Space. */
+  ensureSpaceService?: () => SpaceService | null;
 }
 
 export interface AppWiring {
@@ -75,6 +83,8 @@ export interface AppWiring {
   signIn(identifier: string): Promise<void>;
   onSpaceCreated(space: CreatedSpace): Promise<void>;
   onJoinApproved(context: JoinApprovalContext): Promise<void>;
+  /** Rediscover and reconnect an existing Space after sign-in/restore. */
+  reconnectHouseholdSpace(): Promise<boolean>;
   signOut(): Promise<void>;
   retryFailedRestore(): Promise<void>;
 }
@@ -130,13 +140,84 @@ export function createAppWiring(options: AppWiringOptions): AppWiring {
   const saveMarker = options.saveAuth ?? ((did: string) => saveAuthDid(did));
   const recover = options.recoverSharedAuth ?? recoverSharedSyncAuth;
   let applyQueue: Promise<unknown> = Promise.resolve();
+  let reconnectPromise: Promise<boolean> | null = null;
 
   function applyAuthState(state: LaunchAuthState): Promise<unknown> {
     applyQueue = applyQueue
       .catch(() => undefined)
-      .then(() => options.repository.applyLaunchAuthState(state))
+      .then(async () => {
+        try {
+          await options.repository.applyLaunchAuthState(state);
+        } catch {
+          // A failed state application must not break later auth updates.
+        }
+        if (state.phase === 'signed-in' && state.session?.hasPantryScope !== false) {
+          await reconnectHouseholdSpace();
+        }
+      })
       .catch(() => undefined);
     return applyQueue;
+  }
+
+  async function discoverHouseholdSpace(): Promise<boolean> {
+    const state = currentAuthState();
+    const session = state.phase === 'signed-in' ? state.session : null;
+    if (!session || !session.did || session.hasPantryScope === false) return false;
+
+    const status = options.repository.getStatus();
+    if (status.mode !== 'local-only' || status.errorKind || !status.accountDid) return false;
+    if (!options.ensureSpaceService) return false;
+
+    let spaceService: SpaceService | null;
+    let auth: AuthSessionService | null;
+    try {
+      spaceService = options.ensureSpaceService();
+      auth = options.getAuthService() ?? options.ensureAuthService();
+    } catch {
+      return false;
+    }
+    if (!spaceService || !auth) return false;
+
+    const agent: SpaceAgentLike = {
+      did: session.did,
+      fetchHandler: (path, init) => auth!.fetch(path, init)
+    };
+    let spaces: ListedSpace[];
+    try {
+      spaces = await spaceService.listSpaces(agent);
+    } catch {
+      return false;
+    }
+    const chosen = selectPantrySpace(spaces, session.did);
+    if (!chosen) return false;
+
+    const latestState = currentAuthState();
+    const latestStatus = options.repository.getStatus();
+    if (
+      latestState.phase !== 'signed-in' ||
+      latestState.session?.did !== session.did ||
+      latestStatus.mode !== 'local-only' ||
+      latestStatus.errorKind
+    ) {
+      return false;
+    }
+    try {
+      return await options.repository.connectHousehold({
+        accountDid: session.did,
+        spaceUri: chosen.uri,
+        hasPantryScope: true
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function reconnectHouseholdSpace(): Promise<boolean> {
+    if (reconnectPromise) return reconnectPromise;
+    reconnectPromise = discoverHouseholdSpace().finally(() => {
+      reconnectPromise = null;
+    });
+    return reconnectPromise;
   }
 
   function currentAuthState(): LaunchAuthState {
@@ -332,6 +413,7 @@ export function createAppWiring(options: AppWiringOptions): AppWiring {
     signIn,
     onSpaceCreated,
     onJoinApproved,
+    reconnectHouseholdSpace,
     signOut,
     retryFailedRestore
   };

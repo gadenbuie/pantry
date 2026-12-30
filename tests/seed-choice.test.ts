@@ -300,6 +300,8 @@ test('Settings Household sync mounts SeedChoiceDialog after create/approval via 
   assert.match(section, /export let seedOnline: boolean \| null = null/);
   assert.match(section, /async function handleSpaceCreated\(space: CreatedSpace\)[\s\S]*?if \(onSpaceCreated\) await onSpaceCreated\(space\);[\s\S]*?offerSeedChoice\('authority'/);
   assert.match(section, /async function handleJoinApproved\(context: JoinApprovalContext\)[\s\S]*?if \(onJoinApproved\) await onJoinApproved\(context\);[\s\S]*?offerSeedChoice\('member'/);
+  assert.match(section, /const authorityReconnect = context\?\.did === context\?\.invite\?\.authority;/);
+  assert.match(section, /if \(!authorityReconnect\) \{\s*offerSeedChoice\('member'/);
   assert.match(section, /onSpaceCreated=\{handleSpaceCreated\}/);
   assert.match(section, /onApproved=\{handleJoinApproved\}/);
   assert.match(section, /<SeedChoiceDialog[\s\S]*?role=\{seedDialogRole\}[\s\S]*?localItems=\{seedLocalItems\}[\s\S]*?service=\{seedService\}[\s\S]*?online=\{seedOnline\}[\s\S]*?onClose=\{closeSeedChoice\}/);

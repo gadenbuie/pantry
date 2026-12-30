@@ -81,6 +81,19 @@ export interface ListMembersOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface ListSpacesOptions {
+  readonly spaceDid?: string;
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** A Pantry Space returned by `com.atproto.space.listSpaces` for the account. */
+export interface ListedSpace extends ParsedSpaceUri {
+  readonly repoRev: string | null;
+  readonly spaceRev: string | null;
+}
+
 export type SpaceErrorKind =
   | 'auth'
   | 'session'
@@ -189,9 +202,26 @@ export interface SpaceSdkBindings {
     };
   };
   pantrySpaceType: unknown;
+  /** Official `com.atproto.space.listSpaces` query action, injected for tests. */
+  listSpaces?(
+    agent: SpaceAgentLike,
+    params: {
+      spaceDid?: string;
+      spaceType?: string;
+      limit?: number;
+      cursor?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<unknown>;
 }
 
 export interface SpaceService {
+  /**
+   * List Pantry Spaces the authenticated account has written to or is the
+   * authority for, using `com.atproto.space.listSpaces`.
+   */
+  listSpaces(agent: SpaceAgentLike, options?: ListSpacesOptions): Promise<ListedSpace[]>;
+
   /**
    * Create a private Pantry Space with the authenticated account as authority.
    * Policy is always `publicRead: false`, `publicWrite: false`, with no
@@ -238,12 +268,26 @@ export interface CreateSpaceServiceOptions {
 export async function loadOfficialSpaceSdk(): Promise<SpaceSdkBindings> {
   const [lexSpace, lex] = await Promise.all([import('@atproto/lex-space'), import('@atproto/lex')]);
   const pantrySpaceType = lex.l.space('tid', PANTRY_SPACE_NSID, []);
+  const listSpaces = async (
+    agent: SpaceAgentLike,
+    params: {
+      spaceDid?: string;
+      spaceType?: string;
+      limit?: number;
+      cursor?: string;
+    },
+    options: { signal?: AbortSignal } = {}
+  ) => {
+    const client = new lex.Client(agent as never);
+    return await lexSpace.listSpaces(client as never, params as never, options as never);
+  };
   return {
     SpaceClient: lexSpace.SpaceClient,
     SpaceManager: lexSpace.SpaceManager,
     MemberspacePolicyManager: lexSpace.MemberspacePolicyManager,
     memberspace: lexSpace.memberspace,
-    pantrySpaceType
+    pantrySpaceType,
+    listSpaces
   } as unknown as SpaceSdkBindings;
 }
 
@@ -285,6 +329,35 @@ export function parseSpaceUri(uri: string): ParsedSpaceUri {
     throw invalidSpaceUri('Space URI must use a TID space key');
   }
   return { uri, authority, spaceType: PANTRY_SPACE_NSID, skey };
+}
+
+/**
+ * Pick the household Space to reconnect to when a fresh sign-in has no saved
+ * Space URI. Prefer a Space this account is the authority of, then the most
+ * recent revision; deterministic URI tie-break.
+ */
+export function selectPantrySpace(
+  spaces: readonly ListedSpace[],
+  accountDid: string
+): ListedSpace | null {
+  if (!Array.isArray(spaces) || !isValidDid(accountDid)) return null;
+  const candidates = spaces.filter(
+    (space) =>
+      space &&
+      typeof space.uri === 'string' &&
+      space.spaceType === PANTRY_SPACE_NSID &&
+      isValidDid(space.authority)
+  );
+  if (candidates.length === 0) return null;
+  const owned = candidates.filter((space) => space.authority === accountDid);
+  const pool = owned.length > 0 ? owned : [...candidates];
+  const revision = (space: ListedSpace) => space.spaceRev ?? space.repoRev ?? '';
+  return (
+    [...pool].sort((a, b) => {
+      const byRevision = revision(b).localeCompare(revision(a));
+      return byRevision !== 0 ? byRevision : a.uri.localeCompare(b.uri);
+    })[0] ?? null
+  );
 }
 
 function invalidRequest(message: string): SpaceError {
@@ -1083,6 +1156,92 @@ export function createSpaceService(options: CreateSpaceServiceOptions = {}): Spa
   }
 
   return {
+    async listSpaces(agentInput, listOptions = {}) {
+      const agent = assertAgent(agentInput);
+      if (listOptions.spaceDid !== undefined && !isValidDid(listOptions.spaceDid)) {
+        throw invalidRequest('Space list spaceDid must be a valid DID');
+      }
+      if (
+        listOptions.limit !== undefined &&
+        (!Number.isInteger(listOptions.limit) || listOptions.limit < 1 || listOptions.limit > 100)
+      ) {
+        throw invalidRequest('Space list limit must be an integer between 1 and 100');
+      }
+
+      return withSdk(async (sdk) => {
+        if (typeof sdk.listSpaces !== 'function') {
+          throw new SpaceError({
+            kind: 'permanent',
+            code: 'UnsupportedSDK',
+            retryable: false,
+            message: 'This Space SDK does not support listing Spaces'
+          });
+        }
+        const listed: ListedSpace[] = [];
+        const seen = new Set<string>();
+        let cursor = listOptions.cursor;
+        for (let page = 0; page < 100; page += 1) {
+          const params: {
+            spaceDid?: string;
+            spaceType?: string;
+            limit?: number;
+            cursor?: string;
+          } = { spaceType: PANTRY_SPACE_NSID };
+          if (listOptions.spaceDid !== undefined) params.spaceDid = listOptions.spaceDid;
+          if (listOptions.limit !== undefined) params.limit = listOptions.limit;
+          if (cursor !== undefined) params.cursor = cursor;
+          const rawResult = await sdk.listSpaces(
+            agent,
+            params,
+            listOptions.signal !== undefined ? { signal: listOptions.signal } : undefined
+          );
+          if (
+            typeof rawResult !== 'object' ||
+            rawResult === null ||
+            !Array.isArray((rawResult as { spaces?: unknown }).spaces)
+          ) {
+            throw invalidResponse('Space list response is malformed');
+          }
+          for (const entry of (rawResult as { spaces: unknown[] }).spaces) {
+            if (typeof entry !== 'object' || entry === null) {
+              throw invalidResponse('Space list entry is malformed');
+            }
+            const raw = entry as Record<string, unknown>;
+            if (typeof raw.space !== 'string') {
+              throw invalidResponse('Space list entry is malformed');
+            }
+            let parsed: ParsedSpaceUri;
+            try {
+              parsed = parseSpaceUri(raw.space);
+            } catch {
+              throw invalidResponse('Space list included an invalid Pantry Space URI');
+            }
+            if (raw.repoRev !== undefined && typeof raw.repoRev !== 'string') {
+              throw invalidResponse('Space list entry has an invalid repoRev');
+            }
+            if (raw.spaceRev !== undefined && typeof raw.spaceRev !== 'string') {
+              throw invalidResponse('Space list entry has an invalid spaceRev');
+            }
+            if (seen.has(parsed.uri)) continue;
+            seen.add(parsed.uri);
+            listed.push({
+              ...parsed,
+              repoRev: typeof raw.repoRev === 'string' ? raw.repoRev : null,
+              spaceRev: typeof raw.spaceRev === 'string' ? raw.spaceRev : null
+            });
+          }
+          const nextCursor =
+            typeof (rawResult as { cursor?: unknown }).cursor === 'string' &&
+            (rawResult as { cursor: string }).cursor.length > 0
+              ? (rawResult as { cursor: string }).cursor
+              : undefined;
+          if (!nextCursor || nextCursor === cursor) break;
+          cursor = nextCursor;
+        }
+        return listed;
+      });
+    },
+
     async createSpace(agentInput, createOptions = {}) {
       const agent = assertAgent(agentInput);
       const skey = createOptions.skey;

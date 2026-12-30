@@ -80,6 +80,7 @@
   let approvalError: JoinFlowErrorView | null = null;
   let approvalMessage: string | null = null;
   let approvalCheckedFor: string | null = null;
+  let authorityReconnect = false;
 
   let didInput: HTMLInputElement | undefined;
   let copyStatus: string | null = null;
@@ -102,8 +103,9 @@
   $: canShare =
     typeof share === 'function' ||
     (typeof navigator !== 'undefined' && typeof navigator.share === 'function');
+  $: inviteAuthority = Boolean(signedIn && sessionDid && invite && invite.authority === sessionDid);
   $: canCheckApproval = Boolean(
-    signedIn && invite && (checkApproval || (spaceService && resolvedAgent))
+    signedIn && invite && (inviteAuthority || checkApproval || (spaceService && resolvedAgent))
   );
   $: autoCheckKey = signedIn && invite && sessionDid ? `${invite.spaceUri}|${sessionDid}` : null;
   $: approvalView = describeJoinApprovalStatus(
@@ -276,6 +278,7 @@
     approvalError = null;
     approvalMessage = null;
     approvalCheckedFor = null;
+    authorityReconnect = false;
   }
 
   function applyInviteInput(raw: string, fromProp: boolean): boolean {
@@ -431,10 +434,18 @@
     const checker = checkApproval;
     const service = spaceService;
     const checkAgent = resolvedAgent;
-    if (!checker && (!service || !checkAgent)) {
+    const isAuthority = currentDid === currentInvite.authority;
+    if (!isAuthority && !checker && (!service || !checkAgent)) {
       approvalStatus = 'pending';
       approvalError = null;
       approvalMessage = null;
+      return;
+    }
+    if (isAuthority && !checkAgent) {
+      approvalStatus = 'error';
+      approvalError = describeJoinCheckError(new Error('Sign in again to reconnect'), {
+        online: effectiveOnline
+      });
       return;
     }
     approvalStatus = 'checking';
@@ -442,7 +453,14 @@
     approvalMessage = null;
     try {
       let result: JoinApprovalResult | null = null;
-      if (checker) {
+      if (isAuthority) {
+        authorityReconnect = true;
+        result = {
+          status: 'approved',
+          message: 'You are the household authority for this Space. Reconnecting this device now.'
+        };
+      } else if (checker) {
+        authorityReconnect = false;
         if (!checkAgent) throw new Error('Approval check requires a signed-in account agent');
         const raw = await checker({ invite: currentInvite, did: currentDid, agent: checkAgent });
         if (!isJoinApprovalResult(raw)) {
@@ -450,6 +468,7 @@
         }
         result = raw;
       } else if (service && checkAgent) {
+        authorityReconnect = false;
         const writers = await service.listWriters(checkAgent, currentInvite.spaceUri);
         const own = Array.isArray(writers)
           ? writers.find((writer) => writer && writer.did === currentDid)
@@ -753,6 +772,15 @@
           {/if}
         </form>
       {:else if signedIn && sessionDid}
+        {#if inviteAuthority}
+          <div class="flow-card">
+            <p class="card-lead"><strong>You’re the household authority</strong></p>
+            <p class="card-note">
+              This invite belongs to your own household Space. Reconnecting this device to it now;
+              your local pantry stays on this device.
+            </p>
+          </div>
+        {:else}
         <div class="flow-card">
           <p class="card-lead"><strong>Share your member DID with the authority</strong></p>
           <p class="card-note">
@@ -802,12 +830,21 @@
             <p class="flow-error" role="alert">{shareError}</p>
           {/if}
         </div>
+        {/if}
 
         <div class="flow-card approval-card" aria-live="polite">
           <div class="approval-head">
             <p class="card-lead"><strong>Household approval</strong></p>
             <span class="approval-badge {approvalStatus === 'error' ? 'error' : approvalView.tone}">
-              {approvalStatus === 'checking' ? 'Checking…' : approvalStatus === 'error' ? 'Check issue' : approvalView.badge}
+              {approvalStatus === 'checking'
+                ? inviteAuthority
+                  ? 'Reconnecting…'
+                  : 'Checking…'
+                : approvalStatus === 'error'
+                  ? 'Check issue'
+                  : inviteAuthority && approvalStatus === 'approved'
+                    ? 'Authority'
+                    : approvalView.badge}
             </span>
           </div>
 
@@ -833,8 +870,16 @@
               </button>
             {/if}
           {:else if approvalStatus === 'approved'}
-            <p class="approval-headline">{approvalView.headline}</p>
-            <p class="card-note">{approvalView.detail}</p>
+            {#if authorityReconnect}
+              <p class="approval-headline">Reconnecting to your household Space</p>
+              <p class="card-note">
+                You’re signed in as the Space authority. This device is reconnecting to your existing
+                household Space and will remember it.
+              </p>
+            {:else}
+              <p class="approval-headline">{approvalView.headline}</p>
+              <p class="card-note">{approvalView.detail}</p>
+            {/if}
             {#if approvalMessage}
               <p class="card-note" role="status">{approvalMessage}</p>
             {/if}

@@ -11,7 +11,9 @@ import {
   loadOfficialSpaceSdk,
   normalizeSpaceError,
   parseSpaceUri,
+  selectPantrySpace,
   type CreatedSpace,
+  type ListedSpace,
   type ListMembersOptions,
   type ListWritersOptions,
   type MemberspaceManagerLike,
@@ -144,6 +146,16 @@ interface FakeSdkConfig {
   calls?: CallRecord[];
   createSpaceResult?: (input: { policy: unknown; skey?: string }) => Promise<SpaceClientLike> | SpaceClientLike;
   openSpace?: (spaceType: unknown, uri: string, agent: SpaceAgentLike) => SpaceClientLike;
+  listSpaces?: (
+    agent: SpaceAgentLike,
+    params: {
+      spaceDid?: string;
+      spaceType?: string;
+      limit?: number;
+      cursor?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown> | unknown;
   writers?: unknown[];
   members?: unknown[];
   manager?: unknown;
@@ -193,7 +205,12 @@ function createFakeSdk(config: FakeSdkConfig = {}): {
         }
       }
     },
-    pantrySpaceType: { $spaceType: PANTRY_SPACE_NSID, key: 'tid' }
+    pantrySpaceType: { $spaceType: PANTRY_SPACE_NSID, key: 'tid' },
+    async listSpaces(agent, params, options) {
+      calls.push({ method: 'listSpaces', args: [agent, params, options] });
+      if (config.listSpaces) return await config.listSpaces(agent, params, options);
+      return { spaces: [] };
+    }
   };
 
   return { sdk, calls, policyManager };
@@ -277,6 +294,7 @@ test('official SDK bindings load offline and match the adapter shape', async () 
   assert.equal(typeof sdk.SpaceManager.open, 'function');
   assert.equal(typeof sdk.MemberspacePolicyManager, 'function');
   assert.equal(typeof sdk.memberspace.policy.$build, 'function');
+  assert.equal(typeof sdk.listSpaces, 'function');
 
   const schema = sdk.pantrySpaceType as {
     $spaceType: string;
@@ -310,6 +328,23 @@ test('official SDK bindings load offline and match the adapter shape', async () 
 // ---------------------------------------------------------------------------
 // Space URI parsing
 // ---------------------------------------------------------------------------
+
+test('official listSpaces binding sends the XRPC query through the injected agent', async () => {
+  const sdk = await loadOfficialSpaceSdk();
+  const paths: string[] = [];
+  const agent = makeAgent(AUTHORITY_DID, async (path) => {
+    paths.push(path);
+    return new Response(JSON.stringify({ spaces: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  });
+  const result = await sdk.listSpaces!(agent, { spaceType: PANTRY_SPACE_NSID });
+  assert.deepEqual(result, { spaces: [] });
+  assert.equal(paths.length, 1);
+  assert.match(paths[0] ?? '', /^\/xrpc\/com\.atproto\.space\.listSpaces\?spaceType=/);
+  assert.ok((paths[0] ?? '').includes(PANTRY_SPACE_NSID));
+});
 
 test('parseSpaceUri validates full Pantry Space URIs', () => {
   assert.deepEqual(parseSpaceUri(SPACE_URI), {
@@ -520,6 +555,149 @@ test('member inputs are validated locally before loading the SDK', async () => {
     });
   }
   assert.equal(loadCount(), 0);
+});
+
+test('listSpaces paginates Pantry spaces, maps revisions, dedupes, and passes filters', async () => {
+  const memberSpace = `at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/${TID_B}`;
+  const pages: unknown[] = [
+    {
+      spaces: [
+        { $type: 'com.atproto.space.listSpaces#spaceView', space: SPACE_URI, spaceRev: TID_A },
+        { $type: 'com.atproto.space.listSpaces#spaceView', space: memberSpace, repoRev: TID_B },
+        { $type: 'com.atproto.space.listSpaces#spaceView', space: SPACE_URI, repoRev: '3jzfcijpj2z2c' }
+      ],
+      cursor: 'page-2'
+    },
+    { spaces: [{ space: memberSpace, repoRev: '3jzfcijpj2z2d' }] }
+  ];
+  const calls: CallRecord[] = [];
+  const { service, sdk } = createServiceWithFake({
+    calls,
+    listSpaces: (agent, params, options) => {
+      calls.push({ method: 'listSpaces.calls', args: [agent.did, params, options] });
+      return pages.shift() ?? { spaces: [] };
+    }
+  });
+  const controller = new AbortController();
+  const listed = await service.listSpaces(makeAgent(), {
+    spaceDid: AUTHORITY_DID,
+    limit: 25,
+    cursor: 'page-1',
+    signal: controller.signal
+  });
+  assert.deepEqual(listed, [
+    {
+      uri: SPACE_URI,
+      authority: AUTHORITY_DID,
+      spaceType: PANTRY_SPACE_NSID,
+      skey: TID_A,
+      repoRev: null,
+      spaceRev: TID_A
+    },
+    {
+      uri: memberSpace,
+      authority: MEMBER_DID,
+      spaceType: PANTRY_SPACE_NSID,
+      skey: TID_B,
+      repoRev: TID_B,
+      spaceRev: null
+    }
+  ]);
+  const requests = calls.filter((call) => call.method === 'listSpaces.calls');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0]?.args[1], {
+    spaceType: PANTRY_SPACE_NSID,
+    spaceDid: AUTHORITY_DID,
+    limit: 25,
+    cursor: 'page-1'
+  });
+  assert.equal(
+    (requests[0]?.args[2] as { signal?: AbortSignal } | undefined)?.signal,
+    controller.signal
+  );
+  assert.deepEqual(requests[1]?.args[1], {
+    spaceType: PANTRY_SPACE_NSID,
+    spaceDid: AUTHORITY_DID,
+    limit: 25,
+    cursor: 'page-2'
+  });
+  assert.equal(typeof sdk.listSpaces, 'function');
+});
+
+test('listSpaces validates options and rejects malformed responses without network', async () => {
+  const { service, calls } = createServiceWithFake({
+    listSpaces: () => ({
+      spaces: [{ space: `at:space/${AUTHORITY_DID}/com.example.other/${TID_A}` }]
+    })
+  });
+  await expectSpaceError(() => service.listSpaces(makeAgent(), { limit: 0 }), {
+    kind: 'permanent',
+    code: 'InvalidRequest'
+  });
+  await expectSpaceError(() => service.listSpaces(makeAgent(), { limit: 101 }), {
+    kind: 'permanent',
+    code: 'InvalidRequest'
+  });
+  await expectSpaceError(() => service.listSpaces(makeAgent(), { spaceDid: 'not-a-did' }), {
+    kind: 'permanent',
+    code: 'InvalidRequest'
+  });
+  await expectSpaceError(() => service.listSpaces(makeAgent()), {
+    kind: 'permanent',
+    code: 'InvalidResponse'
+  });
+  assert.equal(calls.filter((call) => call.method === 'listSpaces').length, 1);
+
+  for (const malformed of [
+    null,
+    {},
+    { spaces: [null] },
+    { spaces: [{ space: SPACE_URI, repoRev: 7 }] },
+    { spaces: [{ space: SPACE_URI, spaceRev: false }] }
+  ]) {
+    const { service: badService } = createServiceWithFake({ listSpaces: () => malformed });
+    await expectSpaceError(() => badService.listSpaces(makeAgent()), {
+      kind: 'permanent',
+      code: 'InvalidResponse'
+    });
+  }
+});
+
+test('selectPantrySpace prefers authority-owned spaces, then latest revision, with URI tie-break', () => {
+  const ownedOld: ListedSpace = {
+    ...parseSpaceUri(SPACE_URI),
+    repoRev: null,
+    spaceRev: TID_A
+  };
+  const ownedNew: ListedSpace = {
+    ...parseSpaceUri(`at:space/${AUTHORITY_DID}/${PANTRY_SPACE_NSID}/3jzfcijpj2z2z`),
+    repoRev: null,
+    spaceRev: TID_B
+  };
+  const member: ListedSpace = {
+    ...parseSpaceUri(`at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/3jzfcijpj2z2m`),
+    repoRev: '3jzfcijpj2z2y',
+    spaceRev: null
+  };
+  assert.equal(selectPantrySpace([member, ownedOld], AUTHORITY_DID), ownedOld);
+  assert.equal(selectPantrySpace([ownedOld, ownedNew, member], AUTHORITY_DID), ownedNew);
+  assert.equal(selectPantrySpace([member], AUTHORITY_DID), member);
+  assert.equal(selectPantrySpace([], AUTHORITY_DID), null);
+  assert.equal(selectPantrySpace([member], 'bad-did'), null);
+  const memberOld: ListedSpace = {
+    ...parseSpaceUri(`at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/${TID_A}`),
+    repoRev: TID_A,
+    spaceRev: null
+  };
+  const memberNew: ListedSpace = {
+    ...parseSpaceUri(`at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/${TID_B}`),
+    repoRev: TID_B,
+    spaceRev: null
+  };
+  assert.equal(selectPantrySpace([memberOld, memberNew], AUTHORITY_DID), memberNew);
+  const tieA: ListedSpace = { ...memberOld, uri: `at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/3jzfcijpj2z2a` };
+  const tieB: ListedSpace = { ...memberNew, uri: `at:space/${MEMBER_DID}/${PANTRY_SPACE_NSID}/3jzfcijpj2z2b` };
+  assert.equal(selectPantrySpace([tieB, { ...tieA, repoRev: TID_B }], AUTHORITY_DID)?.uri, tieA.uri);
 });
 
 test('listMembers maps member entries and passes options to the manager', async () => {
