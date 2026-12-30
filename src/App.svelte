@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { planStartupInvite } from './lib/appStartup.ts';
   import { activePantry } from './lib/store';
   import { activeRepository } from './lib/repository/activeRepository';
   import {
@@ -44,6 +45,8 @@
   let scanMode: ScanMode | null = null;
   let selectedItemId: string | null = null;
   let settingsOpen = false;
+  let joinOpen = false;
+  let joinInviteHref: string | null = null;
   let shopMenuOpen = false;
   let pickingShopping = false;
   let manualAdd: { open: boolean; name: string } = { open: false, name: '' };
@@ -99,6 +102,26 @@
   onMount(() => {
     const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
     launchAuthHandle = handle;
+    const invitePlan = planStartupInvite();
+    if (invitePlan.cleanedUrl && typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(null, '', invitePlan.cleanedUrl);
+      } catch {
+        // URL cleanup is best-effort; the join flow still receives the href prop.
+      }
+    }
+    const openStartupInvite = () => {
+      if (!invitePlan.openSettings) return;
+      ensureSettingsServices();
+      settingsOpen = true;
+      joinOpen = invitePlan.openJoin;
+      joinInviteHref = invitePlan.joinInviteHref;
+    };
+    if (invitePlan.openSettings && invitePlan.deferUntilAuthSettled) {
+      void handle.ready.finally(openStartupInvite);
+    } else {
+      openStartupInvite();
+    }
     appSyncTriggers = createAppSyncTriggers({
       repository: activeRepository,
       createRuntime: ({ scope, repository }) => {
@@ -456,6 +479,8 @@
     seedService={sharedSeedService}
     leaveService={sharedLeaveService}
     onSignOut={handleSignOut}
+    bind:joinOpen
+    {joinInviteHref}
   />
 {/if}
 

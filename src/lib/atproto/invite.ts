@@ -716,6 +716,11 @@ export function stripInviteParamFromUrl(
 
 const INVITE_ATTEMPT_PATTERN = /[?&#](?:pantry-invite|invite)(?:=|&|$)/i;
 
+/** Whether a URL carries any invite parameter attempt (valid or invalid). */
+export function hasInviteAttemptInUrl(input: unknown): boolean {
+  return typeof input === 'string' && INVITE_ATTEMPT_PATTERN.test(input);
+}
+
 /**
  * Whether the join flow may restore a pending invite token from session
  * storage. An explicit invite href (valid or invalid) or any invite attempt in
@@ -734,7 +739,7 @@ export function shouldRecallPendingInvite(
   const href = typeof input.locationHref === 'string' ? input.locationHref.trim() : '';
   if (!href) return true;
   if (parseInviteLocation(href, input.baseUrl ? { baseUrl: input.baseUrl } : {})) return false;
-  return !INVITE_ATTEMPT_PATTERN.test(href);
+  return !hasInviteAttemptInUrl(href);
 }
 
 export const PENDING_INVITE_SESSION_KEY = 'pantry-pending-invite';

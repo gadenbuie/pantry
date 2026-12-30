@@ -29,6 +29,7 @@ import {
   stripInviteParamFromUrl
 } from '../src/lib/atproto/invite.ts';
 import { AuthError } from '../src/lib/atproto/oauth.ts';
+import { planStartupInvite } from '../src/lib/appStartup.ts';
 import { SpaceError, type SpaceMember } from '../src/lib/atproto/space.ts';
 
 const ALICE = 'did:plc:alice';
@@ -791,4 +792,86 @@ test('HouseholdSyncSection and SettingsSheet mount the join flow behind injectab
   assert.match(settings, /export let joinCheckApproval: JoinApprovalCheck \| null = null/);
   assert.match(settings, /export let onJoinApproved: \(\(context: JoinApprovalContext\) => void \| Promise<void>\) \| null = null/);
   assert.match(settings, /\{authService\}[\s\S]*?bind:joinOpen[\s\S]*?\{joinInviteHref\}[\s\S]*?\{joinCheckApproval\}[\s\S]*?\{onJoinApproved\}/);
+});
+
+
+test('startup invite planning opens Settings join flow, preserves unrelated URL state, and recalls pending invites', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
+  const decorated = new URL(link);
+  decorated.searchParams.set('view', 'settings');
+  decorated.searchParams.set('tab', 'sync');
+  decorated.hash = 'section=household&note=1';
+
+  const map = new Map<string, string>();
+  const storage = {
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    }
+  };
+
+  const deepLink = planStartupInvite({ locationHref: decorated.toString(), storage });
+  assert.equal(deepLink.openSettings, true);
+  assert.equal(deepLink.openJoin, true);
+  assert.equal(deepLink.source, 'url');
+  assert.equal(deepLink.joinInviteHref, decorated.toString());
+  assert.equal(
+    deepLink.cleanedUrl,
+    'https://pantry.grrrck.xyz/?view=settings&tab=sync#section=household&note=1'
+  );
+  assert.equal(deepLink.pendingStored, true);
+  assert.equal(deepLink.deferUntilAuthSettled, false);
+  assert.equal(map.get(PENDING_INVITE_SESSION_KEY), token);
+
+  // After the invite param is removed, a reload still recalls the pending invite.
+  const recall = planStartupInvite({
+    locationHref: deepLink.cleanedUrl!,
+    storage
+  });
+  assert.equal(recall.openSettings, true);
+  assert.equal(recall.openJoin, true);
+  assert.equal(recall.joinInviteHref, null, 'pending recall lets JoinSpaceFlow restore from sessionStorage');
+  assert.equal(recall.source, 'pending');
+  assert.equal(recall.cleanedUrl, null);
+
+  // OAuth callback return with a pending invite opens join after auth settles.
+  const callback = planStartupInvite({
+    locationHref: `${APP_URL}#state=s1&code=c1&keep=1`,
+    storage
+  });
+  assert.equal(callback.openSettings, true);
+  assert.equal(callback.openJoin, true);
+  assert.equal(callback.source, 'pending');
+  assert.equal(callback.deferUntilAuthSettled, true);
+
+  // Explicit invalid invite attempts open the join flow with error href and never recall stale pending.
+  const invalid = planStartupInvite({
+    locationHref: `${APP_URL}?${INVITE_QUERY_PARAM}=bad&view=settings`,
+    storage
+  });
+  assert.equal(invalid.openSettings, true);
+  assert.equal(invalid.openJoin, true);
+  assert.equal(invalid.source, 'url');
+  assert.match(invalid.joinInviteHref ?? '', /pantry-invite=bad/);
+  assert.equal(invalid.cleanedUrl, null);
+  assert.equal(invalid.pendingStored, false);
+
+  // Clean URL with no pending invite stays local-only.
+  const emptyStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const none = planStartupInvite({ locationHref: `${APP_URL}?view=pantry`, storage: emptyStorage });
+  assert.equal(none.openSettings, false);
+  assert.equal(none.openJoin, false);
+  assert.equal(none.source, 'none');
+
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(app, /planStartupInvite/);
+  assert.match(app, /window\.history\.replaceState\(null, '', invitePlan\.cleanedUrl\)/);
+  assert.match(app, /bind:joinOpen/);
+  assert.match(app, /\{joinInviteHref\}/);
 });
