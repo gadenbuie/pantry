@@ -12,6 +12,7 @@
   import CreateSpaceFlow from './CreateSpaceFlow.svelte';
   import JoinSpaceFlow from './JoinSpaceFlow.svelte';
   import SeedChoiceDialog from './SeedChoiceDialog.svelte';
+  import LeaveSyncSheet from './LeaveSyncSheet.svelte';
   import type { SeedSource } from '../lib/sync/seed';
   import type { SeedChoiceRole, SeedChoiceService } from '../lib/sync/seedChoice';
   import { countSeedSource } from '../lib/sync/seedChoice';
@@ -22,6 +23,7 @@
   } from '../lib/atproto/space';
   import type { AuthSessionService } from '../lib/atproto/oauth.ts';
   import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
+  import type { JsonDownloader, LeaveSyncService } from '../lib/sync/exitUi';
 
   /**
    * Injectable service/hook boundary. With no service or hooks this section is
@@ -70,6 +72,18 @@
   export let seedLocalItems: SeedSource = [];
   export let seedOnline: boolean | null = null;
   export let seedOperationId: string | null = null;
+  /**
+   * Optional leave/sign-out exit wiring (backup/own-records export and new-Space
+   * re-seed service, plus a sign-out connector or auth session). Without any
+   * wiring the leave trigger stays an inert placeholder and performs no work.
+   */
+  export let leaveService: LeaveSyncService | null = null;
+  export let onSignOut: (() => void | Promise<void>) | null = null;
+  export let leavePdsHost: string | null = null;
+  export let leaveDownload: JsonDownloader | null = null;
+  export let reseedOperationId: string | null = null;
+  /** Open state for the leave/sign-out flow; bindable for parent-controlled mounts. */
+  export let leaveOpen = false;
 
   let current: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
   let refreshing = false;
@@ -81,6 +95,8 @@
   $: canSetupSpace = Boolean(spaceService && spaceAgent);
   $: canJoin = Boolean(authService || joinInviteHref);
   $: joinLabel = joinOpen ? 'Hide household join' : 'Join a household Space';
+  $: canLeave = Boolean(leaveService || authService || onSignOut);
+  $: leaveLabel = leaveOpen ? 'Hide leave or sign out' : 'Leave or sign out';
   $: setupLabel = authorityOpen
     ? 'Hide household Space setup'
     : spaceUri
@@ -190,6 +206,10 @@
   async function handleJoinApproved(context: JoinApprovalContext): Promise<void> {
     if (onJoinApproved) await onJoinApproved(context);
     offerSeedChoice('member', `${context?.invite?.spaceUri ?? ''}|${context?.did ?? ''}`);
+  }
+
+  async function handleLeft(): Promise<void> {
+    if (service) await reload();
   }
 </script>
 
@@ -343,7 +363,27 @@
     {/if}
   </div>
 
-  <!-- Authority flow mount (4.1.2), join flow mount (4.1.3), and seed/merge choice mount (4.1.4); leave slot remains for 4.1.5. -->
+  <div class="leave-block">
+    <button
+      type="button"
+      class="secondary-btn full leave-btn"
+      on:click={() => (leaveOpen = !leaveOpen)}
+      disabled={!canLeave}
+      aria-expanded={canLeave ? leaveOpen : undefined}
+      aria-controls={canLeave && leaveOpen ? 'household-leave-flow' : undefined}
+      aria-describedby={canLeave ? undefined : 'household-leave-unavailable'}
+    >
+      <Icon name="archive" size={18} />
+      {leaveLabel}
+    </button>
+    {#if !canLeave}
+      <p id="household-leave-unavailable" class="leave-note">
+        Leaving household sync isn’t connected on this device yet. Local-only mode is unchanged.
+      </p>
+    {/if}
+  </div>
+
+  <!-- Authority flow mount (4.1.2), join flow mount (4.1.3), seed/merge choice (4.1.4), and leave/exit mount (4.1.5). -->
   <div class="sync-flows" id={authorityOpen ? 'household-authority-flow' : undefined}>
     {#if authorityOpen}
       <CreateSpaceFlow
@@ -382,6 +422,24 @@
           onClose={() => (seedRole = null)}
         />
       {/key}
+    {/if}
+    {#if leaveOpen}
+      <div id="household-leave-flow">
+        <LeaveSyncSheet
+          service={leaveService}
+          {authService}
+          {onSignOut}
+          onLeft={handleLeft}
+          onClose={() => (leaveOpen = false)}
+          mode={view.mode}
+          accountDid={view.accountDid}
+          spaceUri={view.spaceUri ?? spaceUri}
+          pdsHost={leavePdsHost}
+          online={spaceOnline}
+          download={leaveDownload}
+          {reseedOperationId}
+        />
+      </div>
     {/if}
     <slot name="join" />
     <slot name="seed" />
@@ -463,6 +521,9 @@
   .join-block { margin-top: 10px; }
   .join-btn { min-height: 48px; width: 100%; }
   .join-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
+  .leave-block { margin-top: 10px; }
+  .leave-btn { min-height: 48px; width: 100%; }
+  .leave-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .sync-flows { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .sync-flows:empty { display: none; }
   .sync-privacy {
