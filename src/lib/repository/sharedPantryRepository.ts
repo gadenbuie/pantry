@@ -8,6 +8,8 @@ import {
   wireToItemMetadata,
   wireToMovement,
   wireToShoppingPick,
+  type WireItemRecord,
+  type WireMovementRecord,
   type WireRecord
 } from '../atproto/records.ts';
 import { isValidBarcode, normalizeBarcode } from '../pantry.ts';
@@ -37,9 +39,9 @@ import {
   sharedMovementId,
   type SharedPantryView
 } from '../shared/view.ts';
-import { cacheKey, cachePrefix, type SyncScope } from '../sync/namespaces.ts';
+import { batchPlanKey, cacheKey, cachePrefix, type SyncScope } from '../sync/namespaces.ts';
 import type { KeyValueStore } from '../sync/keyValueStore.ts';
-import { Outbox, type OutboxEntry, type OutboxRecord } from '../sync/outbox.ts';
+import { Outbox, type OutboxEntry, type OutboxPutEntry, type OutboxRecord } from '../sync/outbox.ts';
 import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from '../types.ts';
 import {
   fail,
@@ -150,6 +152,12 @@ export type SharedPantryRepository = SharedPantryReadRepository &
     PantryRepository,
     'adjustItem' | 'applyScanQueue' | 'createItem' | 'updateItem' | 'deleteItem' | 'undoMovement'
   > & {
+    /**
+     * True when every operation in this batch plan is durably present in the
+     * cache or outbox. Missing cache records are replayed from outbox entries
+     * before returning true so a stale queue can be cleared safely on load.
+     */
+    isBatchCommitted(batchId: string): Promise<boolean>;
     setShoppingPick(id: string, selected: boolean): Promise<RepositoryResult<string[]>>;
     toggleShoppingPick(id: string): Promise<RepositoryResult<string[]>>;
     clearShoppingPicks(): Promise<RepositoryResult<string[]>>;
@@ -213,6 +221,82 @@ function errorMessage(error: unknown): string {
 
 function isMovementSource(value: unknown): value is MovementSource {
   return value === 'scan' || value === 'manual' || value === 'undo';
+}
+
+const BATCH_PLAN_VERSION = 1;
+
+type BatchPlanOp = {
+  collection: PantryCollection;
+  recordKey?: string;
+  record: WireRecord;
+};
+
+type BatchPlanResult = {
+  unitsAdded: number;
+  createdItems: number;
+  updatedItems: number;
+};
+
+type BatchPlan = {
+  version: typeof BATCH_PLAN_VERSION;
+  batchId: string;
+  ops: BatchPlanOp[];
+  result: BatchPlanResult;
+};
+
+/** Stable key-order JSON so retried wire payloads compare equal regardless of key order. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .filter((key) => record[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function parseBatchPlan(raw: unknown): BatchPlan | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<BatchPlan>;
+  if (candidate.version !== BATCH_PLAN_VERSION) return null;
+  if (typeof candidate.batchId !== 'string' || !candidate.batchId) return null;
+  if (!Array.isArray(candidate.ops) || !candidate.ops.length) return null;
+  if (!candidate.result || typeof candidate.result !== 'object') return null;
+  const result = candidate.result as Partial<BatchPlanResult>;
+  if (
+    typeof result.unitsAdded !== 'number' ||
+    typeof result.createdItems !== 'number' ||
+    typeof result.updatedItems !== 'number'
+  ) {
+    return null;
+  }
+  const ops: BatchPlanOp[] = [];
+  for (const value of candidate.ops) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const op = value as Partial<BatchPlanOp>;
+    if (typeof op.collection !== 'string' || !COLLECTIONS.has(op.collection)) return null;
+    if (op.recordKey !== undefined && typeof op.recordKey !== 'string') return null;
+    if (!op.record || typeof op.record !== 'object' || Array.isArray(op.record)) return null;
+    if ((op.record as { $type?: unknown }).$type !== op.collection) return null;
+    ops.push({
+      collection: op.collection as PantryCollection,
+      ...(op.recordKey !== undefined ? { recordKey: op.recordKey } : {}),
+      record: op.record as WireRecord
+    });
+  }
+  return {
+    version: BATCH_PLAN_VERSION,
+    batchId: candidate.batchId,
+    ops,
+    result: {
+      unitsAdded: result.unitsAdded,
+      createdItems: result.createdItems,
+      updatedItems: result.updatedItems
+    }
+  };
 }
 
 /**
@@ -347,21 +431,14 @@ export function createSharedPantryRepository(
     return selectLatestMetadata(records.metadata.filter((record) => record.itemKey === itemKey));
   }
 
-  type PendingOp = {
-    collection: PantryCollection;
-    recordKey?: string;
-    record: WireRecord;
-  };
+  type PendingOp = BatchPlanOp;
 
   /**
-   * Enqueue every operation first so a failed enqueue never leaves a phantom
-   * optimistic cache update, then write the cached wire records using the
-   * exact stable record keys assigned by the outbox and republish the fold.
+   * Enqueue operations in order. On failure, roll back only entries created by
+   * this call; any rollback failure is surfaced with the remaining outbox ids
+   * so partial state is never mistaken for a clean failure.
    */
-  async function commitOps(ops: PendingOp[]): Promise<{
-    entries: OutboxEntry[];
-    view: SharedPantryView;
-  }> {
+  async function enqueueOps(ops: PendingOp[]): Promise<OutboxEntry[]> {
     const entries: OutboxEntry[] = [];
     try {
       for (const op of ops) {
@@ -374,32 +451,98 @@ export function createSharedPantryRepository(
           })
         );
       }
+      return entries;
     } catch (error) {
+      const rollbackFailures: string[] = [];
       for (const entry of entries) {
         try {
           await outbox.ack(scope, entry.id);
         } catch {
-          // Best-effort rollback; the original enqueue failure is reported.
+          rollbackFailures.push(entry.id);
         }
+      }
+      if (rollbackFailures.length) {
+        throw new Error(
+          `${errorMessage(error)}; rollback failed, partial outbox entries remain: ${rollbackFailures.join(', ')}`
+        );
       }
       throw error;
     }
+  }
 
+  /** True when a cached record already holds this exact payload (or newer metadata). */
+  async function cachedEntryCurrent(entry: OutboxPutEntry): Promise<boolean> {
+    const raw = await store.get(
+      cachedRecordKey(scope, scope.accountDid, entry.collection, entry.recordKey)
+    );
+    if (raw === undefined) return false;
+    let parsed: unknown;
     try {
-      for (const entry of entries) {
-        if (entry.operation !== 'put') continue;
-        const envelope: CachedSpaceRecord = {
-          version: CACHED_SPACE_RECORD_VERSION,
-          authorDid: scope.accountDid,
-          collection: entry.collection,
-          recordKey: entry.recordKey,
-          record: entry.record as unknown as WireRecord
-        };
-        await store.put(
-          cachedRecordKey(scope, scope.accountDid, entry.collection, entry.recordKey),
-          JSON.stringify(envelope)
-        );
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    const cached = parseCachedSpaceRecord(parsed);
+    if (
+      cached === null ||
+      cached.authorDid !== scope.accountDid ||
+      cached.collection !== entry.collection ||
+      cached.recordKey !== entry.recordKey
+    ) {
+      return false;
+    }
+    if (canonicalJson(cached.record) === canonicalJson(entry.record)) return true;
+    if (entry.collection === PANTRY_RECORD_COLLECTIONS.item) {
+      const cachedUpdatedAt = (cached.record as { updatedAt?: unknown }).updatedAt;
+      const entryUpdatedAt = (entry.record as { updatedAt?: unknown }).updatedAt;
+      if (
+        typeof cachedUpdatedAt === 'number' &&
+        typeof entryUpdatedAt === 'number' &&
+        cachedUpdatedAt > entryUpdatedAt
+      ) {
+        return true;
       }
+    }
+    return false;
+  }
+
+  /** Write cached copies of put entries; `skipCurrent` leaves exact/newer cache records alone. */
+  async function writeCachedEntries(
+    entries: OutboxEntry[],
+    skipCurrent = false
+  ): Promise<boolean> {
+    let wrote = false;
+    for (const entry of entries) {
+      if (entry.operation !== 'put') continue;
+      if (skipCurrent && (await cachedEntryCurrent(entry))) continue;
+      const envelope: CachedSpaceRecord = {
+        version: CACHED_SPACE_RECORD_VERSION,
+        authorDid: scope.accountDid,
+        collection: entry.collection,
+        recordKey: entry.recordKey,
+        record: entry.record as unknown as WireRecord
+      };
+      await store.put(
+        cachedRecordKey(scope, scope.accountDid, entry.collection, entry.recordKey),
+        JSON.stringify(envelope)
+      );
+      wrote = true;
+    }
+    return wrote;
+  }
+
+  /**
+   * Enqueue every operation first so a failed enqueue never leaves a phantom
+   * optimistic cache update, then write the cached wire records using the
+   * exact stable record keys assigned by the outbox and republish the fold.
+   */
+  async function commitOps(ops: PendingOp[]): Promise<{
+    entries: OutboxEntry[];
+    view: SharedPantryView;
+  }> {
+    const entries = await enqueueOps(ops);
+    try {
+      await writeCachedEntries(entries);
     } catch (error) {
       // The operations are durable in the outbox; refresh whatever cache state exists.
       try {
@@ -414,27 +557,232 @@ export function createSharedPantryRepository(
     return { entries, view };
   }
 
-  /**
-   * True when this account already committed (or durably enqueued) a movement
-   * for the batch. Checking both the cache and outbox makes a retry after a
-   * crash between commit and queue clear a no-op while the batch is still local.
-   */
-  async function batchAlreadyCommitted(records: SharedRecords, batchId: string): Promise<boolean> {
-    if (
-      records.movements.some(
-        (record) => record.authorDid === scope.accountDid && record.batchId === batchId
-      )
-    ) {
-      return true;
+  async function loadBatchPlan(batchId: string): Promise<BatchPlan | null> {
+    const raw = await store.get(batchPlanKey(scope, batchId));
+    if (raw === undefined) return null;
+    try {
+      return parseBatchPlan(JSON.parse(raw));
+    } catch {
+      return null;
     }
-    const entries = await outbox.list(scope);
-    return entries.some((entry) => {
-      if (entry.operation !== 'put' || entry.collection !== PANTRY_RECORD_COLLECTIONS.movement) {
-        return false;
+  }
+
+  async function saveBatchPlan(plan: BatchPlan): Promise<void> {
+    await store.put(batchPlanKey(scope, plan.batchId), JSON.stringify(plan));
+  }
+
+  function buildBatchPlan(
+    records: SharedRecords,
+    pending: QueuedScan[],
+    canonicalBatchId: string
+  ): BatchPlan {
+    const merged = mergeAllItemMetadata(records.metadata);
+    const folds = foldAllMovements(records.movements);
+    const now = Math.max(0, Math.round(clock()));
+
+    type BatchItem = {
+      itemKey: ItemKey;
+      entry: QueuedScan;
+      existing?: MergedItemMetadata;
+      barcode?: string;
+      count: number;
+      order: number;
+    };
+    const work = new Map<ItemKey, BatchItem>();
+    let manualNonce = 0;
+
+    for (let index = 0; index < pending.length; index++) {
+      const entry = pending[index]!;
+      const count = clampInt(entry.count, 1, 1, 9999);
+      const barcode = validBarcodeOf(entry.barcode);
+      let itemKey: ItemKey | null;
+      let existing: MergedItemMetadata | undefined;
+      if (barcode) {
+        itemKey = barcodeItemKey(barcode);
+        if (!itemKey) continue;
+        existing = merged.get(itemKey);
+      } else if (isManualItemKey(entry.key)) {
+        itemKey = entry.key;
+        existing = merged.get(itemKey);
+      } else {
+        do {
+          const seed = now + manualNonce;
+          manualNonce += 1;
+          itemKey = options.random
+            ? createManualItemKey(seed, options.random(10))
+            : createManualItemKey(seed);
+        } while (merged.has(itemKey) || work.has(itemKey));
       }
-      const record = entry.record as { batchId?: unknown };
-      return record.batchId === batchId;
+
+      const current = work.get(itemKey);
+      if (current) {
+        current.count = Math.min(9999, current.count + count);
+        current.entry = entry;
+      } else {
+        work.set(itemKey, {
+          itemKey,
+          entry,
+          ...(existing ? { existing } : {}),
+          ...(barcode ? { barcode } : {}),
+          count,
+          order: index
+        });
+      }
+    }
+
+    const ops: PendingOp[] = [];
+    const result: BatchPlanResult = { unitsAdded: 0, createdItems: 0, updatedItems: 0 };
+    for (const item of work.values()) {
+      const entry = item.entry;
+      const timestamp = now + item.order;
+      const latest = latestMetadataFor(records, item.itemKey);
+      const updatedAt = nextTimestamp(
+        latest?.updatedAt ?? item.existing?.updatedAt ?? 0,
+        now
+      );
+      const name = cleanText(entry.name, 160);
+      const brand = cleanText(entry.brand, 100);
+      const size = cleanText(entry.size, 80);
+      const image = cleanImageUrl(entry.image);
+      const metadata: ItemMetadata = item.existing
+        ? {
+            itemKey: item.existing.itemKey,
+            name: name || item.existing.name,
+            brand,
+            size,
+            image: image || item.existing.image,
+            ...((item.barcode ?? item.existing.barcode) !== undefined
+              ? { barcode: item.barcode ?? item.existing.barcode }
+              : {}),
+            lowThreshold: clampInt(
+              entry.lowThreshold,
+              item.existing.lowThreshold,
+              0,
+              MAX_LOW_THRESHOLD
+            ),
+            nameEdited: Boolean(entry.nameEdited),
+            updatedAt
+          }
+        : {
+            itemKey: item.itemKey,
+            name: name || 'Unnamed item',
+            brand,
+            size,
+            image,
+            ...(item.barcode !== undefined ? { barcode: item.barcode } : {}),
+            lowThreshold: clampInt(entry.lowThreshold, 0, 0, MAX_LOW_THRESHOLD),
+            nameEdited: Boolean(entry.nameEdited),
+            updatedAt
+          };
+      const wireItem = itemMetadataToWire(metadata);
+      const movement: StockMovement = {
+        itemKey: metadata.itemKey,
+        itemName: wireItem.name || metadata.name,
+        delta: item.count,
+        timestamp,
+        source: 'scan',
+        batchId: canonicalBatchId
+      };
+      ops.push(
+        {
+          collection: PANTRY_RECORD_COLLECTIONS.item,
+          recordKey: metadata.itemKey,
+          record: wireItem
+        },
+        {
+          collection: PANTRY_RECORD_COLLECTIONS.movement,
+          record: movementToWire(movement)
+        }
+      );
+      if (item.existing) {
+        const currentQuantity = folds.get(item.itemKey)?.quantity ?? 0;
+        result.unitsAdded +=
+          Math.min(9999, currentQuantity + item.count) - currentQuantity;
+        result.updatedItems += 1;
+      } else {
+        result.unitsAdded += item.count;
+        result.createdItems += 1;
+      }
+    }
+
+    return {
+      version: BATCH_PLAN_VERSION,
+      batchId: canonicalBatchId,
+      ops,
+      result
+    };
+  }
+
+  type BatchOpState = {
+    op: PendingOp;
+    outboxEntry?: OutboxPutEntry;
+    cachePresent: boolean;
+  };
+
+  function planOpMatchesOutbox(op: PendingOp, entry: OutboxPutEntry): boolean {
+    if (entry.collection !== op.collection) return false;
+    if (op.recordKey !== undefined && entry.recordKey !== op.recordKey) return false;
+    return canonicalJson(entry.record) === canonicalJson(op.record);
+  }
+
+  /**
+   * Verify each planned operation is durably present in the outbox or folded
+   * cache. A partial enqueue therefore never counts as a committed batch.
+   */
+  async function inspectBatchPlan(
+    plan: BatchPlan,
+    records: SharedRecords
+  ): Promise<BatchOpState[]> {
+    const entries = await outbox.list(scope);
+    const putEntries = entries.filter(
+      (entry): entry is OutboxPutEntry => entry.operation === 'put'
+    );
+    return plan.ops.map((op) => {
+      const outboxEntry = putEntries.find((entry) => planOpMatchesOutbox(op, entry));
+      let cachePresent = false;
+      if (op.collection === PANTRY_RECORD_COLLECTIONS.item) {
+        const wire = op.record as WireItemRecord;
+        const expected = canonicalJson(wire);
+        cachePresent = records.metadata.some(
+          (record) =>
+            record.authorDid === scope.accountDid &&
+            record.recordKey === wire.itemKey &&
+            canonicalJson(itemMetadataToWire(record)) === expected
+        );
+      } else if (op.collection === PANTRY_RECORD_COLLECTIONS.movement) {
+        const expected = canonicalJson(op.record as WireMovementRecord);
+        cachePresent = records.movements.some(
+          (record) =>
+            record.authorDid === scope.accountDid &&
+            canonicalJson(movementToWire(record)) === expected
+        );
+      }
+      return {
+        op,
+        ...(outboxEntry ? { outboxEntry } : {}),
+        cachePresent
+      };
     });
+  }
+
+  /**
+   * Replay missing cached records from durable batch outbox entries without
+   * overwriting existing valid cache records, then publish the fold if any
+   * record was restored.
+   */
+  async function replayBatchEntries(entries: OutboxEntry[]): Promise<void> {
+    try {
+      const wrote = await writeCachedEntries(entries, true);
+      if (wrote) await refreshCoreStrict();
+    } catch (error) {
+      // The operations are durable in the outbox; refresh whatever cache state exists.
+      try {
+        await refreshCoreStrict();
+      } catch {
+        // Ignore refresh failure while reporting the cache write failure.
+      }
+      throw error;
+    }
   }
 
   function pickOps(
@@ -773,148 +1121,58 @@ export function createSharedPantryRepository(
           if (!pending.length) return ok(emptyResult());
 
           const records = await readRecordsStrict();
-          if (await batchAlreadyCommitted(records, canonicalBatchId)) {
+          let plan = await loadBatchPlan(canonicalBatchId);
+          if (!plan) {
+            plan = buildBatchPlan(records, pending, canonicalBatchId);
+            // The plan is the stable key/payload record for retries; persist it
+            // before any enqueue so a crash mid-enqueue can complete only the
+            // missing operations with identical item keys and records.
+            await saveBatchPlan(plan);
+          }
+
+          const states = await inspectBatchPlan(plan, records);
+          const missing = states.filter((state) => !state.outboxEntry && !state.cachePresent);
+          const existingEntries = states.flatMap((state) =>
+            state.outboxEntry ? [state.outboxEntry] : []
+          );
+          if (!missing.length) {
+            await replayBatchEntries(existingEntries);
             return ok(emptyResult());
           }
 
-          const merged = mergeAllItemMetadata(records.metadata);
-          const folds = foldAllMovements(records.movements);
-          const now = Math.max(0, Math.round(clock()));
-
-          type BatchItem = {
-            itemKey: ItemKey;
-            entry: QueuedScan;
-            existing?: MergedItemMetadata;
-            barcode?: string;
-            count: number;
-            order: number;
-          };
-          const work = new Map<ItemKey, BatchItem>();
-          let manualNonce = 0;
-
-          for (let index = 0; index < pending.length; index++) {
-            const entry = pending[index]!;
-            const count = clampInt(entry.count, 1, 1, 9999);
-            const barcode = validBarcodeOf(entry.barcode);
-            let itemKey: ItemKey | null;
-            let existing: MergedItemMetadata | undefined;
-            if (barcode) {
-              itemKey = barcodeItemKey(barcode);
-              if (!itemKey) continue;
-              existing = merged.get(itemKey);
-            } else if (isManualItemKey(entry.key)) {
-              itemKey = entry.key;
-              existing = merged.get(itemKey);
-            } else {
-              do {
-                const seed = now + manualNonce;
-                manualNonce += 1;
-                itemKey = options.random
-                  ? createManualItemKey(seed, options.random(10))
-                  : createManualItemKey(seed);
-              } while (merged.has(itemKey) || work.has(itemKey));
-            }
-
-            const current = work.get(itemKey);
-            if (current) {
-              current.count = Math.min(9999, current.count + count);
-              current.entry = entry;
-            } else {
-              work.set(itemKey, {
-                itemKey,
-                entry,
-                ...(existing ? { existing } : {}),
-                ...(barcode ? { barcode } : {}),
-                count,
-                order: index
-              });
-            }
-          }
-
-          const ops: PendingOp[] = [];
-          const result = emptyResult();
-          for (const item of work.values()) {
-            const entry = item.entry;
-            const timestamp = now + item.order;
-            const latest = latestMetadataFor(records, item.itemKey);
-            const updatedAt = nextTimestamp(
-              latest?.updatedAt ?? item.existing?.updatedAt ?? 0,
-              now
-            );
-            const name = cleanText(entry.name, 160);
-            const brand = cleanText(entry.brand, 100);
-            const size = cleanText(entry.size, 80);
-            const image = cleanImageUrl(entry.image);
-            const metadata: ItemMetadata = item.existing
-              ? {
-                  itemKey: item.existing.itemKey,
-                  name: name || item.existing.name,
-                  brand,
-                  size,
-                  image: image || item.existing.image,
-                  ...((item.barcode ?? item.existing.barcode) !== undefined
-                    ? { barcode: item.barcode ?? item.existing.barcode }
-                    : {}),
-                  lowThreshold: clampInt(
-                    entry.lowThreshold,
-                    item.existing.lowThreshold,
-                    0,
-                    MAX_LOW_THRESHOLD
-                  ),
-                  nameEdited: Boolean(entry.nameEdited),
-                  updatedAt
-                }
-              : {
-                  itemKey: item.itemKey,
-                  name: name || 'Unnamed item',
-                  brand,
-                  size,
-                  image,
-                  ...(item.barcode !== undefined ? { barcode: item.barcode } : {}),
-                  lowThreshold: clampInt(entry.lowThreshold, 0, 0, MAX_LOW_THRESHOLD),
-                  nameEdited: Boolean(entry.nameEdited),
-                  updatedAt
-                };
-            const wireItem = itemMetadataToWire(metadata);
-            const movement: StockMovement = {
-              itemKey: metadata.itemKey,
-              itemName: wireItem.name || metadata.name,
-              delta: item.count,
-              timestamp,
-              source: 'scan',
-              batchId: canonicalBatchId
-            };
-            ops.push(
-              {
-                collection: PANTRY_RECORD_COLLECTIONS.item,
-                recordKey: metadata.itemKey,
-                record: wireItem
-              },
-              {
-                collection: PANTRY_RECORD_COLLECTIONS.movement,
-                record: movementToWire(movement)
-              }
-            );
-            if (item.existing) {
-              const currentQuantity = folds.get(item.itemKey)?.quantity ?? 0;
-              result.unitsAdded +=
-                Math.min(9999, currentQuantity + item.count) - currentQuantity;
-              result.updatedItems += 1;
-            } else {
-              result.unitsAdded += item.count;
-              result.createdItems += 1;
-            }
-          }
-
-          await commitOps(ops);
-          result.applied = true;
-          return ok(result);
+          const newEntries = await enqueueOps(
+            missing.map((state) => state.op)
+          );
+          await replayBatchEntries([...existingEntries, ...newEntries]);
+          return ok<ApplyScanQueueResult>({ applied: true, ...plan.result });
         } catch (error) {
           return fail<ApplyScanQueueResult>(
             'storage',
             `Could not commit shared pantry batch: ${errorMessage(error)}`,
             error
           );
+        }
+      });
+    },
+
+    isBatchCommitted(batchId: string): Promise<boolean> {
+      return serialize(async () => {
+        try {
+          const canonicalBatchId = cleanText(batchId, MAX_BATCH_ID_LENGTH);
+          if (!canonicalBatchId) return false;
+          const plan = await loadBatchPlan(canonicalBatchId);
+          if (!plan) return false;
+          const records = await readRecordsStrict();
+          const states = await inspectBatchPlan(plan, records);
+          if (states.some((state) => !state.outboxEntry && !state.cachePresent)) {
+            return false;
+          }
+          await replayBatchEntries(
+            states.flatMap((state) => (state.outboxEntry ? [state.outboxEntry] : []))
+          );
+          return true;
+        } catch {
+          return false;
         }
       });
     },

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { get } from 'svelte/store';
+import { STORAGE_KEYS } from '../src/lib/profile.ts';
+import { createScanQueueStore } from '../src/lib/scanQueue.ts';
 import {
   PANTRY_ITEM_NSID,
   PANTRY_MOVEMENT_NSID
@@ -314,7 +317,8 @@ test('crash between shared commit and queue clear rejects a retry from cache or 
     4
   );
 
-  // Outbox-only: crash after enqueue before cache write; retry must not re-enqueue.
+  // Outbox-only: crash after enqueue before cache write; retry must not re-enqueue
+  // and must replay the missing cached records from the durable outbox entries.
   const outboxOnlyStore = new InMemoryKeyValueStore();
   const outboxOnlyRepo = makeRepo(outboxOnlyStore, { now: () => 40_000 });
   assert.equal(unwrap(await outboxOnlyRepo.applyScanQueue(queue, batchId)).applied, true);
@@ -322,11 +326,18 @@ test('crash between shared commit and queue clear rejects a retry from cache or 
     await outboxOnlyStore.delete(key);
   }
   assert.equal((await outboxOnlyStore.listKeys(cachePrefix(prodAlice))).length, 0);
-  const outboxRetry = unwrap(
-    await makeRepo(outboxOnlyStore, { now: () => 40_100 }).applyScanQueue(queue, batchId)
-  );
+  const repairedRepo = makeRepo(outboxOnlyStore, { now: () => 40_100 });
+  const outboxRetry = unwrap(await repairedRepo.applyScanQueue(queue, batchId));
   assert.equal(outboxRetry.applied, false);
   assert.equal((await outboxEntries(outboxOnlyStore, prodAlice, () => 40_100)).length, 2);
+  assert.equal(
+    (await outboxOnlyStore.listKeys(cachePrefix(prodAlice))).length,
+    2,
+    'missing cache records are replayed from the outbox on retry'
+  );
+  const repaired = await repairedRepo.loadView();
+  assert.equal(byId(repaired.data.items, CORN_KEY).quantity, 4);
+  assert.equal(repaired.data.movements.filter((movement) => movement.batchId === batchId).length, 1);
 });
 
 test('shared batch clamps counts and aggregates duplicate items without cross-batch collisions', async () => {
@@ -404,11 +415,17 @@ test('shared batch clamps counts and aggregates duplicate items without cross-ba
 class FailingStore implements KeyValueStore {
   private readonly inner = new InMemoryKeyValueStore();
   private puts = 0;
+  private deletesAttempted = 0;
   private readonly shouldFail: (key: string, putIndex: number) => boolean;
+  private readonly shouldFailDelete?: (key: string, deleteIndex: number) => boolean;
   readonly deletes: Array<{ key: string; existed: boolean }> = [];
 
-  constructor(shouldFail: (key: string, putIndex: number) => boolean) {
+  constructor(
+    shouldFail: (key: string, putIndex: number) => boolean,
+    shouldFailDelete?: (key: string, deleteIndex: number) => boolean
+  ) {
     this.shouldFail = shouldFail;
+    this.shouldFailDelete = shouldFailDelete;
   }
 
   get(key: string) {
@@ -422,7 +439,11 @@ class FailingStore implements KeyValueStore {
     return this.inner.put(key, value);
   }
   async delete(key: string) {
+    this.deletesAttempted += 1;
     this.deletes.push({ key, existed: (await this.inner.get(key)) !== undefined });
+    if (this.shouldFailDelete?.(key, this.deletesAttempted)) {
+      return Promise.reject(new Error(`simulated delete failure for ${key}`));
+    }
     return this.inner.delete(key);
   }
   listKeys(prefix: string) {
@@ -431,6 +452,18 @@ class FailingStore implements KeyValueStore {
   clearPrefix(prefix: string) {
     return this.inner.clearPrefix(prefix);
   }
+}
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem(key: string): string | null {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      map.set(key, value);
+    }
+  };
 }
 
 test('shared batch rolls back enqueued entries when a later enqueue fails', async () => {
@@ -453,6 +486,187 @@ test('shared batch rolls back enqueued entries when a later enqueue fails', asyn
   );
   assert.equal(outboxDeletes.length, 1, 'first outbox entry was rolled back');
   assert.equal(outboxDeletes[0].existed, true, 'rolled-back entry was durable before removal');
+});
+
+test('shared batch retry completes a partially enqueued batch with stable keys and no orphans', async () => {
+  let now = 90_000;
+  let crashing = true;
+  // Put 9 is the fourth batch entry (manual item movement), leaving Oats
+  // metadata, Oats movement (with batchId), and manual metadata durable.
+  // Rollback deletes also fail, simulating a crash that strands partial state.
+  const store = new FailingStore(
+    (_key, index) => crashing && index === 9,
+    (key) => crashing && key.startsWith(outboxPrefix(prodAlice))
+  );
+  const repo = makeRepo(store, { now: () => now, random: fixedRandom(5) });
+  const batchId = 'batch-partial-enqueue';
+  const queue = [
+    queued({ key: OATS_BARCODE, barcode: OATS_BARCODE, name: 'Oats', count: 2 }),
+    queued({ key: 'manual-local-paper', name: 'Paper towels', count: 3, nameEdited: true })
+  ];
+
+  const first = await repo.applyScanQueue(queue, batchId);
+  assert.equal(first.ok, false);
+  if (!first.ok) {
+    assert.equal(first.error.code, 'storage');
+    assert.match(first.error.message, /rollback failed/i);
+    assert.match(first.error.message, /partial outbox entries remain/i);
+  }
+  const partialEntries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  assert.equal(partialEntries.length, 3, 'three entries stayed durable after failed rollback');
+  assert.equal(batchMovements(partialEntries, batchId).length, 1, 'partial batch has one movement');
+  const manualMetadataEntry = partialEntries.find(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).name === 'Paper towels'
+  );
+  assert.ok(manualMetadataEntry, 'manual metadata entry is durable');
+  const plannedManualKey = (manualMetadataEntry.record as WireItemRecord).itemKey;
+  assert.equal(isManualItemKey(plannedManualKey), true);
+
+  // A partial shared batch must not let next-load recovery clear the queue.
+  const partialStorage = memoryStorage({
+    [STORAGE_KEYS.scanQueue]: JSON.stringify({
+      version: 1,
+      reviewIndex: 0,
+      batchId,
+      updatedAt: 123,
+      items: queue
+    }),
+    [STORAGE_KEYS.data]: JSON.stringify({ version: 1, items: [], movements: [] })
+  });
+  const partialLoad = createScanQueueStore({ storage: partialStorage });
+  assert.equal(
+    await partialLoad.setSharedBatchDetector((id) => repo.isBatchCommitted(id)),
+    false
+  );
+  assert.equal(get(partialLoad).items.length, 2, 'partial batch keeps the stale queue for retry');
+
+  // Retry with a new clock and random source: the persisted plan keeps the same
+  // manual key and only enqueues the one missing operation.
+  crashing = false;
+  now = 95_000;
+  const reloaded = makeRepo(store, { now: () => now, random: fixedRandom(6) });
+  const retry = unwrap(await reloaded.applyScanQueue(queue, batchId));
+  assert.deepEqual(retry, { applied: true, unitsAdded: 5, createdItems: 2, updatedItems: 0 });
+
+  const entries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  assert.equal(entries.length, 4, 'metadata and movement per item, no duplicates');
+  const movements = batchMovements(entries, batchId);
+  assert.equal(movements.length, 2);
+  assert.deepEqual(
+    movements.map((entry) => (entry.record as WireMovementRecord).itemKey).sort(),
+    [OATS_KEY, plannedManualKey].sort()
+  );
+  assert.equal(new Set(movements.map((entry) => entry.recordKey)).size, 2);
+  const manualMetadataEntries = entries.filter(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).itemKey === plannedManualKey
+  );
+  assert.equal(manualMetadataEntries.length, 1, 'manual item metadata is not duplicated or orphaned');
+  const manualMetadataKeys = entries
+    .filter(
+      (entry) =>
+        entry.collection === PANTRY_ITEM_NSID &&
+        (entry.record as WireItemRecord).name === 'Paper towels'
+    )
+    .map((entry) => (entry.record as WireItemRecord).itemKey);
+  assert.deepEqual(manualMetadataKeys, [plannedManualKey]);
+
+  const view = await reloaded.loadView();
+  assert.equal(view.data.items.length, 2);
+  assert.equal(byId(view.data.items, OATS_KEY).quantity, 2);
+  const manual = byId(view.data.items, plannedManualKey);
+  assert.equal(manual.quantity, 3);
+  assert.equal(manual.name, 'Paper towels');
+
+  const secondRetry = unwrap(await reloaded.applyScanQueue(queue, batchId));
+  assert.deepEqual(secondRetry, { applied: false, unitsAdded: 0, createdItems: 0, updatedItems: 0 });
+  assert.equal((await outboxEntries(store, prodAlice, () => now)).length, 4);
+});
+
+test('retry after partial cache write crash repairs missing cached records without re-enqueueing', async () => {
+  let now = 100_000;
+  let failCache = true;
+  // Put 1 plan, 2/3 metadata entry, 4/5 movement entry, 6 metadata cache,
+  // 7 movement cache -> fail second cache write after all outbox entries exist.
+  const store = new FailingStore((_key, index) => failCache && index >= 7);
+  const repo = makeRepo(store, { now: () => now });
+  const batchId = 'batch-partial-cache';
+  const queue = [queued({ key: CORN_BARCODE, barcode: CORN_BARCODE, name: 'Corn', count: 4 })];
+
+  const first = await repo.applyScanQueue(queue, batchId);
+  assert.equal(first.ok, false);
+  if (!first.ok) assert.equal(first.error.code, 'storage');
+  assert.equal((await outboxEntries(store, prodAlice, () => now)).length, 2);
+  assert.equal(
+    (await store.listKeys(cachePrefix(prodAlice))).length,
+    1,
+    'only metadata reached cache before the crash'
+  );
+
+  failCache = false;
+  now = 100_500;
+  const reloaded = makeRepo(store, { now: () => now });
+  const retry = unwrap(await reloaded.applyScanQueue(queue, batchId));
+  assert.deepEqual(retry, { applied: false, unitsAdded: 0, createdItems: 0, updatedItems: 0 });
+  assert.equal((await outboxEntries(store, prodAlice, () => now)).length, 2, 'no duplicate entries');
+  assert.equal(
+    (await store.listKeys(cachePrefix(prodAlice))).length,
+    2,
+    'missing movement cache record was repaired'
+  );
+  const view = await reloaded.loadView();
+  assert.equal(byId(view.data.items, CORN_KEY).quantity, 4);
+  assert.equal(view.data.movements.filter((movement) => movement.batchId === batchId).length, 1);
+});
+
+test('next load clears a stale local scan queue when the shared batch is committed', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = 110_000;
+  const repo = makeRepo(store, { now: () => now });
+  const batchId = 'batch-next-load';
+  const queueItems = [
+    queued({ key: OATS_BARCODE, barcode: OATS_BARCODE, name: 'Oats', count: 2 }),
+    queued({ key: 'manual-local-paper', name: 'Paper towels', count: 3, nameEdited: true })
+  ];
+  assert.equal(unwrap(await repo.applyScanQueue(queueItems, batchId)).applied, true);
+  const entriesBefore = putEntries(await outboxEntries(store, prodAlice, () => now));
+  const viewBefore = await repo.loadView();
+
+  const storage = memoryStorage({
+    [STORAGE_KEYS.scanQueue]: JSON.stringify({
+      version: 1,
+      reviewIndex: 0,
+      batchId,
+      updatedAt: 123,
+      items: queueItems
+    }),
+    [STORAGE_KEYS.data]: JSON.stringify({ version: 1, items: [], movements: [] })
+  });
+  const loaded = createScanQueueStore({ storage });
+  assert.equal(get(loaded).items.length, 2, 'local-only load alone cannot see shared commits');
+
+  const cleared = await loaded.setSharedBatchDetector((id) => repo.isBatchCommitted(id));
+  assert.equal(cleared, true);
+  assert.equal(get(loaded).items.length, 0);
+  assert.notEqual(get(loaded).batchId, batchId);
+  const persisted = JSON.parse(storage.getItem(STORAGE_KEYS.scanQueue) ?? '{}') as {
+    items?: unknown[];
+  };
+  assert.equal(persisted.items?.length, 0, 'cleared stale queue is persisted');
+  assert.equal(
+    (await outboxEntries(store, prodAlice, () => now)).length,
+    entriesBefore.length,
+    'recovery check never enqueues or duplicates'
+  );
+  const viewAfter = await repo.loadView();
+  assert.deepEqual(
+    viewAfter.data.items.map((item) => [item.id, item.quantity]).sort(),
+    viewBefore.data.items.map((item) => [item.id, item.quantity]).sort()
+  );
+  assert.equal(viewAfter.data.movements.filter((movement) => movement.batchId === batchId).length, 2);
 });
 
 test('shared batch storage read failure reports storage and writes nothing', async () => {

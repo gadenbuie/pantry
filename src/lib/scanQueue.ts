@@ -9,6 +9,23 @@ const MAX_ITEMS = 500;
 
 export type RepeatScanGuard = { code: string; misses: number } | null;
 
+export type ScanQueueStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+/**
+ * Optional shared-mode batch detector. It receives the persisted queue batch id
+ * and items and resolves true only when that whole batch is committed in the
+ * active shared repository/cache; false or errors keep the queue untouched.
+ */
+export type SharedBatchDetector = (
+  batchId: string,
+  items: QueuedScan[]
+) => boolean | Promise<boolean>;
+
+function browserStorage(): ScanQueueStorage | null {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
+  return localStorage;
+}
+
 /**
  * Blocks continuous re-reads of one queued barcode until 4 consecutive decoded
  * frames without it, so pulling a label away rearms identical-package scans.
@@ -211,16 +228,16 @@ export function rawPantryHasBatch(rawPantryJson: string | null, batchId: string)
   }
 }
 
-function loadInitialQueue(): ScanQueueData {
-  if (typeof window === 'undefined') return createEmptyScanQueue();
+function loadInitialQueue(storage: ScanQueueStorage | null): ScanQueueData {
+  if (!storage) return createEmptyScanQueue();
   try {
-    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+    const raw = storage.getItem(QUEUE_STORAGE_KEY);
     const clean = raw ? sanitizeScanQueue(JSON.parse(raw)) : null;
     if (!clean) return createEmptyScanQueue();
     // Crash recovery: if the batch is already in saved pantry movements, the
     // previous run died between committing the pantry and clearing the queue.
     // Drop the stale queue now so it is never applied or edited a second time.
-    if (clean.items.length && rawPantryHasBatch(localStorage.getItem(STORAGE_KEYS.data), clean.batchId)) {
+    if (clean.items.length && rawPantryHasBatch(storage.getItem(STORAGE_KEYS.data), clean.batchId)) {
       return createEmptyScanQueue();
     }
     return clean;
@@ -229,12 +246,13 @@ function loadInitialQueue(): ScanQueueData {
   }
 }
 
-function createScanQueueStore() {
-  const store = writable<ScanQueueData>(loadInitialQueue());
+export function createScanQueueStore(options: { storage?: ScanQueueStorage | null } = {}) {
+  const storage = options.storage === undefined ? browserStorage() : options.storage;
+  const store = writable<ScanQueueData>(loadInitialQueue(storage));
   store.subscribe((value) => {
-    if (typeof window === 'undefined') return;
+    if (!storage) return;
     try {
-      localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(value));
+      storage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(value));
     } catch (error) {
       console.warn('Could not save scan queue', error);
     }
@@ -366,6 +384,30 @@ function createScanQueueStore() {
 
     clear() {
       store.set(createEmptyScanQueue());
+    },
+
+    /**
+     * Register (or clear) the shared-mode batch detector and check the current
+     * persisted queue once. Local-only callers never register one, so local
+     * crash recovery and storage behavior stay unchanged.
+     */
+    async setSharedBatchDetector(detector: SharedBatchDetector | null): Promise<boolean> {
+      if (!detector) return false;
+      const snapshot = get(store);
+      if (!snapshot.items.length) return false;
+      let committed = false;
+      try {
+        committed = await detector(snapshot.batchId, snapshot.items);
+      } catch {
+        return false;
+      }
+      if (!committed) return false;
+      const current = get(store);
+      if (current.batchId !== snapshot.batchId || current.updatedAt !== snapshot.updatedAt) {
+        return false;
+      }
+      store.set(createEmptyScanQueue());
+      return true;
     }
   };
 
