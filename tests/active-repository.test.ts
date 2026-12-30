@@ -605,6 +605,70 @@ test('shared-mode backup import merges through the active repository and keeps l
   assert.equal(active.getData().items[0].quantity, 2);
 });
 
+test('live re-seed creates and seeds a new Space, then activates it without touching old or local data', async () => {
+  const harness = makeHarness();
+  const { active, localPantry, store, storage } = harness;
+  await active.createItem({ name: 'Local Coffee' }, 2, 'manual');
+  const localBefore = JSON.stringify(localPantry.load());
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  await active.createItem({ name: 'Shared Oats', barcode: OATS_BARCODE }, 3, 'scan');
+  const oldScope = scopeAliceA;
+  const oldBefore = await dumpPrefix(store, scopePrefix(oldScope));
+  const newSpaceUri = 'at:space/did:plc:alice/xyz.grrrck.pantry.space/3jzfcijpj2z2c';
+  const newScope: SyncScope = { profile: 'prod', accountDid: ALICE, spaceUri: newSpaceUri };
+  let createCalls = 0;
+
+  const leave = active.createLeaveService({
+    now: () => new Date('2026-12-30T12:00:00Z'),
+    createNewSpace: async () => {
+      createCalls += 1;
+      return { uri: newSpaceUri };
+    }
+  });
+  const reseeded = await leave.reSeedNewSpace({ operationId: 'live-reseed-1' });
+  assert.equal(reseeded.ok, true, reseeded.ok ? '' : reseeded.error.message);
+  if (reseeded.ok) {
+    assert.equal(reseeded.value.applied, true);
+    assert.equal(reseeded.value.createdItems, 1);
+  }
+  assert.equal(createCalls, 1);
+
+  // The new Space is seeded in the same store/outbox and becomes the active scope.
+  assert.equal(active.getStatus().mode, 'shared');
+  assert.equal(active.getStatus().accountDid, ALICE);
+  assert.equal(active.getStatus().spaceUri, newSpaceUri);
+  assert.equal(active.getSharedScope()?.spaceUri, newSpaceUri);
+  assert.equal(active.getData().items.length, 1);
+  assert.equal(active.getData().items[0].name, 'Shared Oats');
+  assert.equal(active.getData().items[0].quantity, 3);
+  assert.equal(readSavedHouseholdSpace('prod', storage.localStorage), newSpaceUri);
+  assert.ok((await store.listKeys(scopePrefix(newScope))).length > 0, 'new scope has seeded cache/outbox entries');
+
+  // Old Space cache/outbox and local pantry stay untouched.
+  assert.deepEqual(await dumpPrefix(store, scopePrefix(oldScope)), oldBefore);
+  assert.equal(JSON.stringify(localPantry.load()), localBefore);
+
+  // A fresh local service reports unavailable; auth failures from Space creation map safely.
+  const localOnly = makeHarness();
+  const noSpace = await localOnly.active
+    .createLeaveService({ createNewSpace: async () => ({ uri: newSpaceUri }) })
+    .reSeedNewSpace({ operationId: 'local-reseed-live' });
+  assert.equal(noSpace.ok, false);
+  if (!noSpace.ok) assert.equal(noSpace.error.code, 'unavailable');
+
+  const authFailure = await active.createLeaveService({
+    createNewSpace: async () => {
+      throw Object.assign(new Error('Session expired'), { kind: 'auth' });
+    }
+  }).reSeedNewSpace({ operationId: 'live-reseed-auth-fail' });
+  assert.equal(authFailure.ok, false);
+  if (!authFailure.ok) {
+    assert.equal(authFailure.error.code, 'auth');
+    assert.match(authFailure.error.message, /Session expired/);
+  }
+  assert.equal(active.getStatus().spaceUri, newSpaceUri, 'failed re-seed keeps the active Space');
+});
+
 test('persists the active Space per profile and restores it through launch auth state', async () => {
   const storage = installFakeStorage();
   const initialStore = new InMemoryKeyValueStore();

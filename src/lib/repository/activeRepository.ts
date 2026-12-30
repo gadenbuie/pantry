@@ -13,7 +13,7 @@ import {
   type HouseholdSyncService,
   type HouseholdSyncSnapshot
 } from '../sync/status.ts';
-import { fail, ok, type RepositoryResult } from './pantryRepository.ts';
+import { fail, ok, type RepositoryErrorCode, type RepositoryResult } from './pantryRepository.ts';
 import {
   assertSyncScope,
   type SyncScope
@@ -187,11 +187,18 @@ export interface ActiveRepositoryOptions {
   /** Optional session provider for the Settings Connect action. */
   loadSession?: () => ActiveSession | null | Promise<ActiveSession | null>;
   newSpaceRepository?: SharedPantryRepository | null | (() => SharedPantryRepository | null);
+  createNewSpace?: CreateNewSpaceHandler;
 }
+
+export type CreatedNewSpaceInput = { uri: string } | string | null;
+export type CreateNewSpaceHandler = () =>
+  | CreatedNewSpaceInput
+  | Promise<CreatedNewSpaceInput>;
 
 export interface ActiveLeaveServiceOptions {
   now?: () => Date | number | string;
   newSpaceRepository?: SharedPantryRepository | null | (() => SharedPantryRepository | null);
+  createNewSpace?: CreateNewSpaceHandler;
   transport?: SpaceTransport | null;
   agent?: SpaceAgentLike | null;
 }
@@ -1066,6 +1073,16 @@ export function createActiveRepository(
         }
         return active;
       };
+      const nowMs = (): number => {
+        const value = now();
+        const ms =
+          value instanceof Date
+            ? value.getTime()
+            : typeof value === 'number'
+              ? value
+              : Date.parse(value);
+        return Number.isFinite(ms) ? ms : Date.now();
+      };
       return {
         async exportFoldedBackup() {
           const shared = requireShared();
@@ -1083,16 +1100,97 @@ export function createActiveRepository(
           });
         },
         async reSeedNewSpace({ operationId }) {
+          const source: SeedSource | SharedPantryRepository =
+            active.kind === 'shared' ? active.repo : localPantry.load();
           const newRepository = resolveNewSpaceRepository();
-          if (!newRepository) {
+          if (newRepository) {
+            return await reSeedNewSpace(newRepository, source, {
+              operationId,
+              now: nowMs
+            });
+          }
+          const createNewSpace = leaveOptions.createNewSpace ?? options.createNewSpace;
+          if (!createNewSpace) {
             return fail<SeedApplyResult>(
               'unavailable',
               'A new household Space is needed before it can be seeded.'
             );
           }
-          const source: SeedSource | SharedPantryRepository =
-            active.kind === 'shared' ? active.repo : localPantry.load();
-          return await reSeedNewSpace(newRepository, source, { operationId });
+          if (active.kind !== 'shared') {
+            return fail<SeedApplyResult>(
+              'unavailable',
+              'No household Space is connected on this device.'
+            );
+          }
+          const shared = active;
+          let created: CreatedNewSpaceInput;
+          try {
+            created = await createNewSpace();
+          } catch (error) {
+            const kind =
+              typeof error === 'object' && error !== null
+                ? String((error as { kind?: unknown }).kind ?? '')
+                : '';
+            const code: RepositoryErrorCode =
+              kind === 'auth' || kind === 'session' || kind === 'authority' || kind === 'config'
+                ? 'auth'
+                : kind === 'transient' || kind === 'rate-limit'
+                  ? 'transient'
+                  : 'unavailable';
+            return fail<SeedApplyResult>(code, errorMessage(error), error);
+          }
+          const rawUri =
+            typeof created === 'string'
+              ? created
+              : created && typeof created === 'object' && typeof created.uri === 'string'
+                ? created.uri
+                : '';
+          if (!rawUri.trim()) {
+            return fail<SeedApplyResult>(
+              'unavailable',
+              'No new household Space was created; your pantry is unchanged.'
+            );
+          }
+          let spaceUri: string;
+          try {
+            spaceUri = parseSpaceUri(rawUri).uri;
+          } catch (cause) {
+            return fail<SeedApplyResult>('invalid-input', errorMessage(cause), cause);
+          }
+          const newScope: SyncScope = {
+            profile,
+            accountDid: shared.scope.accountDid,
+            spaceUri
+          };
+          let nextRepository: SharedPantryRepository;
+          try {
+            assertSyncScope(newScope);
+            nextRepository = createShared({
+              store,
+              scope: newScope,
+              ...(options.now ? { now: options.now } : {}),
+              ...(options.random ? { random: options.random } : {})
+            });
+          } catch (cause) {
+            return fail<SeedApplyResult>('invalid-input', errorMessage(cause), cause);
+          }
+          const result = await reSeedNewSpace(nextRepository, source, {
+            operationId,
+            now: nowMs,
+            ...(options.random ? { random: options.random } : {})
+          });
+          if (!result.ok) return result;
+          if (active === shared) {
+            const activated = await activateShared(newScope, { persistSpace: true });
+            if (!activated) {
+              return fail<SeedApplyResult>(
+                'storage',
+                get(statusStore).error ??
+                  'The new household Space was seeded, but could not be opened on this device.'
+              );
+            }
+          }
+          return result;
         }
       };
     },

@@ -74,7 +74,15 @@
 
   let syncService: HouseholdSyncService = activeRepository.createSyncService();
   const seedService = activeRepository.seedService;
-  const leaveService = activeRepository.createLeaveService();
+  const leaveService = activeRepository.createLeaveService({
+    createNewSpace: async () => {
+      ensureSettingsServices();
+      if (!spaceService || !spaceAgent) {
+        throw new Error('Sign in to your AT Protocol account before creating a new household Space.');
+      }
+      return await spaceService.createSpace(spaceAgent, {});
+    }
+  });
 
   $: sessionProfile = authState.phase === 'signed-in' ? authState.session : null;
   $: spaceAgent =
