@@ -11,6 +11,10 @@
   } from '../lib/sync/status';
   import CreateSpaceFlow from './CreateSpaceFlow.svelte';
   import JoinSpaceFlow from './JoinSpaceFlow.svelte';
+  import SeedChoiceDialog from './SeedChoiceDialog.svelte';
+  import type { SeedSource } from '../lib/sync/seed';
+  import type { SeedChoiceRole, SeedChoiceService } from '../lib/sync/seedChoice';
+  import { countSeedSource } from '../lib/sync/seedChoice';
   import type {
     CreatedSpace,
     SpaceAgentLike,
@@ -57,12 +61,23 @@
   export let joinInviteHref: string | null = null;
   export let joinCheckApproval: JoinApprovalCheck | null = null;
   export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  /**
+   * Optional seed/merge choice wiring mounted after Space creation or join
+   * approval. With no seedService/local items the dialog stays an inert
+   * placeholder (or is skipped when there are no local items to move).
+   */
+  export let seedService: SeedChoiceService | null = null;
+  export let seedLocalItems: SeedSource = [];
+  export let seedOnline: boolean | null = null;
+  export let seedOperationId: string | null = null;
 
   let current: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
   let refreshing = false;
   let connecting = false;
   let connectError: string | null = null;
   let destroyed = false;
+  let seedRole: SeedChoiceRole | null = null;
+  let seedOfferedKey: string | null = null;
   $: canSetupSpace = Boolean(spaceService && spaceAgent);
   $: canJoin = Boolean(authService || joinInviteHref);
   $: joinLabel = joinOpen ? 'Hide household join' : 'Join a household Space';
@@ -158,6 +173,23 @@
     } finally {
       connecting = false;
     }
+  }
+
+  function offerSeedChoice(role: SeedChoiceRole, key: string): void {
+    if (countSeedSource(seedLocalItems).items <= 0) return;
+    if (key && seedOfferedKey === key) return;
+    if (key) seedOfferedKey = key;
+    seedRole = role;
+  }
+
+  async function handleSpaceCreated(space: CreatedSpace): Promise<void> {
+    if (onSpaceCreated) await onSpaceCreated(space);
+    offerSeedChoice('authority', space?.uri ?? '');
+  }
+
+  async function handleJoinApproved(context: JoinApprovalContext): Promise<void> {
+    if (onJoinApproved) await onJoinApproved(context);
+    offerSeedChoice('member', `${context?.invite?.spaceUri ?? ''}|${context?.did ?? ''}`);
   }
 </script>
 
@@ -311,7 +343,7 @@
     {/if}
   </div>
 
-  <!-- Authority flow mount (4.1.2) and join flow mount (4.1.3); seed/leave slots remain for later Settings leaves (4.1.4-4.1.5). -->
+  <!-- Authority flow mount (4.1.2), join flow mount (4.1.3), and seed/merge choice mount (4.1.4); leave slot remains for 4.1.5. -->
   <div class="sync-flows" id={authorityOpen ? 'household-authority-flow' : undefined}>
     {#if authorityOpen}
       <CreateSpaceFlow
@@ -320,7 +352,7 @@
         {spaceUri}
         online={spaceOnline}
         baseUrl={inviteBaseUrl}
-        {onSpaceCreated}
+        onSpaceCreated={handleSpaceCreated}
         {onMembersChanged}
         onClose={() => (authorityOpen = false)}
       />
@@ -334,10 +366,22 @@
           baseUrl={inviteBaseUrl}
           online={spaceOnline}
           checkApproval={joinCheckApproval}
-          onApproved={onJoinApproved}
+          onApproved={handleJoinApproved}
           onClose={() => (joinOpen = false)}
         />
       </div>
+    {/if}
+    {#if seedRole}
+      {#key `${seedRole}|${seedOfferedKey ?? ''}`}
+        <SeedChoiceDialog
+          role={seedRole}
+          localItems={seedLocalItems}
+          service={seedService}
+          online={seedOnline}
+          operationId={seedOperationId}
+          onClose={() => (seedRole = null)}
+        />
+      {/key}
     {/if}
     <slot name="join" />
     <slot name="seed" />
