@@ -145,6 +145,70 @@ test('late lookup fills missing details for untouched entries and handles misses
   assert.equal(missed.items[0].lookupState, 'done');
 });
 
+test('productIntoQueue treats done entries as settled', () => {
+  let queue = addScanToQueue(createEmptyScanQueue(), {
+    barcode: '4006381333931',
+    name: 'Oat milk',
+    brand: 'Local brand',
+    size: '1 L',
+    lookupState: 'done'
+  });
+  queue = productIntoQueue(queue, '4006381333931', {
+    barcode: '4006381333931',
+    name: 'Sphère plaisir',
+    brand: 'Online brand',
+    size: '2 L',
+    image: 'https://example.com/oat.png'
+  });
+  assert.equal(queue.items[0].name, 'Oat milk');
+  assert.equal(queue.items[0].brand, 'Local brand');
+  assert.equal(queue.items[0].size, '1 L');
+  assert.equal(queue.items[0].image, '');
+  assert.equal(queue.items[0].lookupState, 'done');
+});
+
+test('queue store skips product lookup for existing-pantry entries marked done', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response(
+      JSON.stringify({
+        status: 1,
+        product: {
+          product_name: 'Sphère plaisir',
+          brands: 'Example',
+          quantity: '1 L'
+        }
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+  try {
+    const storageMap = new Map<string, string>();
+    const store = createScanQueueStore({
+      storage: {
+        getItem: (key) => storageMap.get(key) ?? null,
+        setItem: (key, value) => {
+          storageMap.set(key, value);
+        }
+      }
+    });
+    const result = store.addScan({
+      barcode: '012345678905',
+      name: 'Oat milk',
+      lookupState: 'done'
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(fetchCalls, 0, 'existing pantry scan should not trigger an OFF lookup');
+    const entry = get(store).items.find((item) => item.key === result.key);
+    assert.equal(entry?.name, 'Oat milk');
+    assert.equal(entry?.lookupState, 'done');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('queue sanitizer rejects malformed payloads and recovers interrupted state safely', () => {
   assert.equal(sanitizeScanQueue(null), null);
   assert.equal(sanitizeScanQueue({ items: 'bad' }), null);

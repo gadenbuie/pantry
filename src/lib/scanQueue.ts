@@ -200,7 +200,7 @@ export function productIntoQueue(
     ...queue,
     updatedAt: now,
     items: queue.items.map((item) => {
-      if (item.barcode !== barcode) return item;
+      if (item.barcode !== barcode || item.lookupState === 'done') return item;
       return {
         ...item,
         ...(product
@@ -275,7 +275,8 @@ export function createScanQueueStore(options: { storage?: ScanQueueStorage | nul
       const count = existing ? Math.min(9999, existing.count + cleanInt(input.count, 1, 1, 9999)) : cleanInt(input.count, 1, 1, 9999);
       store.update((current) => addScanToQueue(current, { ...input, key }));
 
-      if (barcode && (!existing || existing.lookupState === 'idle')) {
+      const queued = get(store).items.find((item) => item.key === key);
+      if (barcode && queued?.lookupState === 'idle') {
         api.setLookupLoading(barcode);
         lookupBarcode(barcode);
       }

@@ -244,7 +244,7 @@ export function createLocalPantryRepository(): SyncPantryRepository {
             const delta = quantity - current.quantity;
             const updated: PantryItem = {
               ...current,
-              name: entry.name.trim().slice(0, 160) || current.name,
+              name: entry.nameEdited ? entry.name.trim().slice(0, 160) || current.name : current.name,
               brand: entry.brand.trim().slice(0, 100),
               size: entry.size.trim().slice(0, 80),
               image: /^https?:\/\//.test(entry.image) ? entry.image : current.image,

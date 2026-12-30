@@ -122,7 +122,7 @@ test('applyScanQueue adds a whole batch atomically and is idempotent on retry af
   assert.equal(after.items.length, 3);
   const updatedExisting = after.items.find((item) => item.id === existing.id);
   assert.equal(updatedExisting?.quantity, 5);
-  assert.equal(updatedExisting?.name, 'Coffee Beans');
+  assert.equal(updatedExisting?.name, 'Coffee', 'restock keeps the existing item name when queue name was not edited');
   assert.ok(after.items.some((item) => item.name === 'Paper towels' && item.quantity === 4));
   assert.equal(after.movements.filter((movement) => movement.batchId === 'batch-crash-test').length, 3);
 

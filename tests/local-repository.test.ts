@@ -172,6 +172,11 @@ test('local adapter applyScanQueue is atomic and idempotent on retry', () => {
   const after = repository.load();
   assert.equal(after.items.length, 2);
   assert.equal(after.items.find((item) => item.id === existing.value.item.id)?.quantity, 5);
+  assert.equal(
+    after.items.find((item) => item.id === existing.value.item.id)?.name,
+    'Coffee',
+    'unedited lookup name does not overwrite the existing item name'
+  );
   assert.equal(after.movements.filter((movement) => movement.batchId === 'adapter-batch').length, 2);
 
   const retry = repository.applyScanQueue(batch, 'adapter-batch');
@@ -179,6 +184,65 @@ test('local adapter applyScanQueue is atomic and idempotent on retry', () => {
   assert.equal(retry.value.applied, false);
   assert.equal(repository.load().items.length, 2);
   assert.equal(repository.load().items.find((item) => item.id === existing.value.item.id)?.quantity, 5);
+});
+
+test('local restock renames an existing item only when queue review edited the name', () => {
+  const repository = createLocalPantryRepository();
+  const created = repository.createItem({ name: 'Oat milk', barcode: '012345678905' }, 1, 'manual');
+  if (!created.ok) throw new Error('Expected ok');
+  const itemId = created.value.item.id;
+
+  const lookupNamed = repository.applyScanQueue(
+    [
+      {
+        key: '012345678905',
+        barcode: '012345678905',
+        name: 'Sphère plaisir',
+        brand: '',
+        size: '',
+        image: '',
+        lowThreshold: 0,
+        count: 2,
+        nameEdited: false,
+        lookupState: 'done',
+        createdAt: 10,
+        updatedAt: 10
+      }
+    ],
+    'lookup-restock'
+  );
+  if (!lookupNamed.ok) throw new Error('Expected ok');
+  let item = repository.load().items.find((entry) => entry.id === itemId);
+  assert.equal(item?.name, 'Oat milk');
+  assert.equal(item?.quantity, 3);
+
+  const renamed = repository.applyScanQueue(
+    [
+      {
+        key: '012345678905',
+        barcode: '012345678905',
+        name: 'Oat milk barista',
+        brand: '',
+        size: '',
+        image: '',
+        lowThreshold: 0,
+        count: 1,
+        nameEdited: true,
+        lookupState: 'done',
+        createdAt: 20,
+        updatedAt: 20
+      }
+    ],
+    'rename-restock'
+  );
+  if (!renamed.ok) throw new Error('Expected ok');
+  item = repository.load().items.find((entry) => entry.id === itemId);
+  assert.equal(item?.name, 'Oat milk barista');
+  assert.equal(item?.quantity, 4);
+  assert.equal(
+    repository.load().movements.find((movement) => movement.batchId === 'rename-restock')?.itemName,
+    'Oat milk barista'
+  );
 });
 
 test('local adapter imports sanitized backups, replaces data, and rejects invalid files', () => {
