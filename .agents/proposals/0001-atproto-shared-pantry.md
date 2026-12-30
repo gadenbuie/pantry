@@ -53,7 +53,7 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 - Members sign in through atproto OAuth 2.1 from the browser using the official browser OAuth client (PKCE, DPoP, PAR), with a publicly hosted `client-metadata.json` URL as the OAuth `client_id`. Scope requests are limited to the Pantry Space lexicon/authority needed for the member's role.
 - Only the Space authority can add members. The invite UX therefore needs a two-step handshake: an invite link/QR or DID exchange lets the second member sign in and share their DID, and the authority approves the addition while signed in.
 - First-run seeding: when the authority creates a Space, if the local pantry has items, offer to seed the household pantry with them (or leave it empty). When a second member joins with local items, offer to merge them into the shared pantry or start from the shared pantry. Starting fresh must not silently discard local data.
-- Both members need an atproto account on a PDS (for example Bluesky or any compatible PDS) to use shared sync. Creating an account is not required for local-only use.
+- Every member who uses shared sync needs an atproto account on a PDS (for example Bluesky or any compatible PDS). Creating an account is not required for local-only use.
 
 ### 5. Publishing identities and lexicons (correction to the research report)
 
@@ -89,6 +89,8 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 
 - **Lexicon authority domain.** Use `pantry.grrrck.xyz` (under the operator-owned `grrrck.xyz`) as the lexicon authority domain, giving Pantry NSIDs under `xyz.grrrck.pantry.*`. The app owner publishes the schemas once for all users; users and household members do not publish schemas or own domains.
 - **Public app origin and static hosting.** Use `https://pantry.grrrck.xyz/` as the stable public origin for the Pantry PWA and OAuth client metadata, served as a static site by GitHub Pages from the Pantry repository. No runtime server is introduced; the LAN server remains for local-only and development use.
+- **AT Protocol as the sole shared-sync mechanism.** Shared sync is backed only by an AT Protocol Space; the Cloudflare-hosted sync database is not being pursued at this time, and no Pantry-operated fallback sync backend is planned.
+- **Account prerequisite for shared sync.** Using shared sync requires each participating household member to have an atproto account on a PDS (for example Bluesky or any compatible PDS) and to be added to the household Space by its authority. Local-only use remains the default/fallback and stays account-free; no account is required unless someone turns on shared sync.
 
 ### Hosting and domain setup details
 
@@ -104,15 +106,14 @@ So the setup is not forgotten:
 - **PWA and OAuth URLs:** serve the app from the subdomain root, not a repository subpath, so the manifest/service-worker scope and OAuth redirect URIs stay simple. `client-metadata.json` is a static file at the same origin, for example `https://pantry.grrrck.xyz/client-metadata.json`; that URL is the OAuth `client_id`, with redirect URIs on the exact `https://pantry.grrrck.xyz/` origin. Treat this origin as stable once phones install the PWA because browser storage is origin-scoped.
 - **Lexicon resolution:** the app host and lexicon namespace share the subdomain without conflict: GitHub Pages/DNS serves the static app at `pantry.grrrck.xyz`, while `_lexicon.pantry.grrrck.xyz` is a TXT record pointing at the DID of the account holding the `com.atproto.lexicon.schema` records. Lexicon schemas are never fetched over HTTPS from the GitHub Pages site; resolution goes DNS → DID → PDS repository.
 
-No broader product, architecture, or canon decision is agreed until the operator reviews and accepts the proposal.
+These agreed decisions point to the draft direction above; the canon changes below still take effect only when the operator accepts the proposal.
 
 ## Set aside
 
-None yet.
+- **Cloudflare-hosted sync backend.** The operator is not pursuing a Cloudflare-backed database at this time; the AT Protocol Space is the only shared-sync option, with no Pantry-operated fallback sync backend planned.
 
 ## Open questions
 
-- **Account requirement for shared sync.** Shared sync needs each member to have an atproto account on a PDS and to be added by the authority; local-only use stays account-free. Is an optional user-owned PDS account an acceptable tradeoff in place of the currently planned Cloudflare account/invite backend? Accepting changes the principle/vision language about account-bound alternatives; rejecting points back to option B or another non-PDS sync path.
 - **Sync freshness and notification expectations.** Recommendation: v1 polls on launch, foreground, online, and a 30–60 second foreground interval with no server; no push notifications. If sub-second updates or push are required, add an optional small server later (cost and operations increase). Is polling sufficient for v1?
 - **PDS-host privacy expectation.** The Space is non-public and off the firehose, but the PDS host can read household records; no end-to-end encryption is proposed. Is trusting a chosen PDS host with pantry contents acceptable, or is client-side encryption a prerequisite for shared sync?
 
@@ -146,7 +147,7 @@ In **Capabilities and Constraints → Storage today vs. target architecture**, r
 
 with:
 
-> **This does not yet deliver multi-phone live sync.** Moving to shared household sync is an agreed product direction; the selected target is an optional AT Protocol Space where each member writes to their own PDS and the client folds members' records into one pantry view, while local-only storage remains the account-free fallback.
+> **This does not yet deliver multi-phone live sync.** Moving to shared household sync is an agreed product direction; the selected target is an AT Protocol Space where each member writes to their own PDS and the client folds members' records into one pantry view. Shared sync requires each participating member to have an atproto account on a PDS; local-only storage remains the account-free fallback.
 
 In **Roadmap**, replace:
 
@@ -161,14 +162,14 @@ with:
 Replace principle 4 with:
 
 ```markdown
-4. **Private and low-cost before convenience:** prefer keyless, free-tier, and local-first options such as Cloudflare's free tier and Open Food Facts' keyless API over paid or account-bound alternatives. When sync or identity needs an account, prefer user-owned, portable accounts on free public infrastructure over a subscription or a Pantry-operated account store; core scanning stays account-free. Hard account and external-query limits live in [invariants.md](./invariants.md).
+4. **Private and low-cost before convenience:** prefer keyless, free-tier, and local-first options such as Cloudflare's free tier and Open Food Facts' keyless API over paid or account-bound alternatives. When shared sync needs an account, prefer user-owned, portable accounts on free public infrastructure (such as an AT Protocol PDS) over a subscription or a Pantry-operated account store; core scanning and local-only use stay account-free. Hard account and external-query limits live in [invariants.md](./invariants.md).
 ```
 
 #### `docs/design/invariants.md`
 
 Replace the first invariant with:
 
-> - **No mandatory accounts or paid keys; barcode-only external lookup.** Core scanning and local-only use must not require a third-party account or paid API key; optional shared sync may use an account the household member controls (such as an AT Protocol PDS), and losing that account must never strand local data. External lookup services must receive only barcode/product queries — never personal pantry history.
+> - **No mandatory accounts or paid keys for local use; barcode-only external lookup.** Core scanning and local-only use must not require a third-party account or paid API key; shared sync requires each participating member to use an account they control (such as an AT Protocol PDS), and losing that account must never strand local data. External lookup services must receive only barcode/product queries — never personal pantry history.
 
 Add after the household isolation invariant:
 
