@@ -88,6 +88,21 @@ Because atproto records are per-author and last-writer-wins per record key, a si
 ## Agreed
 
 - **Lexicon authority domain.** Use `pantry.grrrck.xyz` (under the operator-owned `grrrck.xyz`) as the lexicon authority domain, giving Pantry NSIDs under `xyz.grrrck.pantry.*`. The app owner publishes the schemas once for all users; users and household members do not publish schemas or own domains.
+- **Public app origin and static hosting.** Use `https://pantry.grrrck.xyz/` as the stable public origin for the Pantry PWA and OAuth client metadata, served as a static site by GitHub Pages from the Pantry repository. No runtime server is introduced; the LAN server remains for local-only and development use.
+
+### Hosting and domain setup details
+
+So the setup is not forgotten:
+
+- **GitHub Pages custom domain:** in the Pantry repository, set Pages custom domain to `pantry.grrrck.xyz`.
+  - If Pages deploys from a branch, keep a root `CNAME` file containing only `pantry.grrrck.xyz` in the published output and ensure builds do not overwrite it.
+  - If Pages deploys via a custom GitHub Actions workflow, the repository's Pages custom-domain setting is used directly; a `CNAME` file is not required and is ignored.
+  - A GitHub Pages site has one custom domain (apart from the special apex/`www` redirect pairing). Check that no other Pages site already claims `pantry.grrrck.xyz`.
+- **DNS:** add an explicit CNAME record `pantry.grrrck.xyz → <github-username>.github.io` (not the repository name, not `*.pages.github.io`). Prefer this explicit record even if a wildcard `*.grrrck.xyz` record already points at GitHub Pages; GitHub warns that wildcard DNS increases domain-takeover risk. If Cloudflare proxying is used, start with the record DNS-only while GitHub verifies the domain and provisions its certificate; the entries do not conflict with the separate lexicon TXT record.
+- **Domain verification:** verify `grrrck.xyz` in the GitHub account's Pages settings by adding and retaining the generated TXT record `_github-pages-challenge-<github-username>.grrrck.xyz`. Verifying the apex covers immediate subdomains such as `pantry.grrrck.xyz` and prevents takeover if the Pages site is later removed or disabled.
+- **HTTPS:** after DNS points at GitHub Pages and GitHub provisions its certificate, enable **Enforce HTTPS** (certificate issuance can take up to an hour, occasionally longer). Verify with `dig pantry.grrrck.xyz` that the CNAME points at `<github-username>.github.io`.
+- **PWA and OAuth URLs:** serve the app from the subdomain root, not a repository subpath, so the manifest/service-worker scope and OAuth redirect URIs stay simple. `client-metadata.json` is a static file at the same origin, for example `https://pantry.grrrck.xyz/client-metadata.json`; that URL is the OAuth `client_id`, with redirect URIs on the exact `https://pantry.grrrck.xyz/` origin. Treat this origin as stable once phones install the PWA because browser storage is origin-scoped.
+- **Lexicon resolution:** the app host and lexicon namespace share the subdomain without conflict: GitHub Pages/DNS serves the static app at `pantry.grrrck.xyz`, while `_lexicon.pantry.grrrck.xyz` is a TXT record pointing at the DID of the account holding the `com.atproto.lexicon.schema` records. Lexicon schemas are never fetched over HTTPS from the GitHub Pages site; resolution goes DNS → DID → PDS repository.
 
 No broader product, architecture, or canon decision is agreed until the operator reviews and accepts the proposal.
 
@@ -98,7 +113,6 @@ None yet.
 ## Open questions
 
 - **Account requirement for shared sync.** Shared sync needs each member to have an atproto account on a PDS and to be added by the authority; local-only use stays account-free. Is an optional user-owned PDS account an acceptable tradeoff in place of the currently planned Cloudflare account/invite backend? Accepting changes the principle/vision language about account-bound alternatives; rejecting points back to option B or another non-PDS sync path.
-- **Public HTTPS origin and static host for the PWA and OAuth.** OAuth client metadata must live at a public URL and redirect to the exact app origin, which the current LAN host cannot reliably provide to phones/PDSes. Given the agreed lexicon domain `pantry.grrrck.xyz`, options for the app origin are: serve the static shell at `https://pantry.grrrck.xyz/` via GitHub Pages, Cloudflare Pages, or Netlify and keep the LAN server for local-only/dev use; or keep LAN-only as local mode and run a separate public deployment elsewhere for shared mode. Hosting choice needs confirmation; no runtime server is needed for static hosting.
 - **Sync freshness and notification expectations.** Recommendation: v1 polls on launch, foreground, online, and a 30–60 second foreground interval with no server; no push notifications. If sub-second updates or push are required, add an optional small server later (cost and operations increase). Is polling sufficient for v1?
 - **PDS-host privacy expectation.** The Space is non-public and off the firehose, but the PDS host can read household records; no end-to-end encryption is proposed. Is trusting a chosen PDS host with pantry contents acceptable, or is client-side encryption a prerequisite for shared sync?
 
@@ -169,7 +183,7 @@ Acceptance selects an optional shared household pantry backed by an atproto Spac
 - A settings-based household sync setup where the authority creates a private Space, adds the other member's DID through an invite handshake, and each member can seed/merge local items or start from the shared pantry; sign-in failure or leaving returns to a working local pantry.
 - Cross-phone shared truth for barcoded items and stock changes: scans, uses, manual adjustments, exact undos, metadata edits, Low/Out status, usage pace, history, and explicit shopping picks converge from both members' records; offline actions queue locally and sync when reachable; Put away review remains atomic and idempotent.
 - Deterministic movement folding with clamping and conflict convergence; no last-writer-wins quantity overwrite; user-typed names preserved when lookup details arrive.
-- Publishing the Pantry Space and record lexicons once under `xyz.grrrck.pantry.*` with `_lexicon.pantry.grrrck.xyz` DNS resolution, and hosting OAuth client metadata on the agreed public origin with scopes limited to the Pantry Space.
+- Publishing the Pantry Space and record lexicons once under `xyz.grrrck.pantry.*` with `_lexicon.pantry.grrrck.xyz` DNS resolution, serving the static PWA and OAuth client metadata from GitHub Pages at `https://pantry.grrrck.xyz/` with scopes limited to the Pantry Space, and documenting the GitHub Pages custom-domain, DNS, verification, and HTTPS steps.
 - JSON backup/export/import for the folded shared pantry and an exit path that lets a member keep/export their own records if the Space becomes unavailable.
 - Updated documentation and tests covering shared-mode guarantees; existing local-only mode, barcode scanning, manual fallbacks, Check mode, product lookup, and design-system rules remain intact.
 
@@ -182,7 +196,7 @@ Not selected:
 - End-to-end encryption (unless the privacy open question requires it before sync).
 - Changes to scanner workflow, barcode/lookup rules, or visual design.
 
-Documentation affected: update `README.md` (storage, accounts, sync/invites, export, hosting and lexicon publishing) and `AGENTS.md` (architecture, storage, auth, testing, dependency constraints) as implementation makes them true. Add a planned design overview `docs/design/overviews/atproto-sync.md` covering the Space model, record/fold/undo semantics, offline outbox, auth/invite flow, sync boundaries, and exit path; link it from `docs/design/overviews/index.md` and `docs/design/index.md`. The overview becomes current only as implementation makes its claims true. `docs/design/vision.md`, `principles.md`, and `invariants.md` change at acceptance as written above.
+Documentation affected: update `README.md` (storage, accounts, sync/invites, export, GitHub Pages custom-domain/DNS/verification/HTTPS setup, and lexicon publishing) and `AGENTS.md` (architecture, storage, auth, testing, dependency constraints) as implementation makes them true. Add a planned design overview `docs/design/overviews/atproto-sync.md` covering the Space model, record/fold/undo semantics, offline outbox, auth/invite flow, sync boundaries, and exit path; link it from `docs/design/overviews/index.md` and `docs/design/index.md`. The overview becomes current only as implementation makes its claims true. `docs/design/vision.md`, `principles.md`, and `invariants.md` change at acceptance as written above.
 
 ## Background facts relied on (December 2026 research)
 
