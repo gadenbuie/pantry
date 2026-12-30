@@ -95,13 +95,14 @@ export function serializeSharedBackup(backup: SharedBackup): string {
 
 /**
  * Export the currently cached folded shared pantry view, no network required.
- * Reads only the repository cache through `loadView`.
+ * Uses the repository's strict read so a storage failure rejects instead of
+ * exporting an empty or partial backup.
  */
 export async function exportSharedPantryBackup(
-  repository: Pick<SharedPantryReadRepository, 'loadView'>,
+  repository: Pick<SharedPantryReadRepository, 'loadViewStrict'>,
   options: SharedBackupExportOptions
 ): Promise<SharedBackup> {
-  const view = await repository.loadView();
+  const view = await repository.loadViewStrict();
   return createSharedBackup(view.data, options);
 }
 

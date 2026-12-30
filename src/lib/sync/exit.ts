@@ -113,7 +113,7 @@ export type ReSeedNewSpaceOptions = {
 export type FoldedViewSource =
   | PantryData
   | SharedPantryView
-  | Pick<SharedPantryReadRepository, 'loadView'>;
+  | Pick<SharedPantryReadRepository, 'loadViewStrict'>;
 
 const COLLECTION_ORDER = new Map<PantryCollection, number>(
   Object.values(PANTRY_RECORD_COLLECTIONS).map((collection, index) => [collection, index])
@@ -556,17 +556,28 @@ function isPantryData(value: unknown): value is PantryData {
   );
 }
 
+function isStrictViewSource(
+  source: unknown
+): source is Pick<SharedPantryReadRepository, 'loadViewStrict'> {
+  return (
+    !!source &&
+    typeof source === 'object' &&
+    typeof (source as { loadViewStrict?: unknown }).loadViewStrict === 'function'
+  );
+}
+
 /**
- * Resolve the current folded pantry view data from a repository (`loadView`),
- * a `SharedPantryView` (`{ data, selectedShoppingIds }`), or `PantryData`.
- * Visible items are already folded; tombstones are absent.
+ * Resolve the current folded pantry view data from a repository
+ * (`loadViewStrict`), a `SharedPantryView` (`{ data, selectedShoppingIds }`),
+ * or `PantryData`. Storage failures propagate instead of resolving an empty or
+ * partial view. Visible items are already folded; tombstones are absent.
  */
 export async function resolveFoldedViewData(source: FoldedViewSource): Promise<PantryData> {
   if (!source || typeof source !== 'object') {
     throw new Error('A folded pantry view source is required');
   }
-  if (typeof (source as { loadView?: unknown }).loadView === 'function') {
-    const view = await (source as Pick<SharedPantryReadRepository, 'loadView'>).loadView();
+  if (isStrictViewSource(source)) {
+    const view = await source.loadViewStrict();
     if (!view || !isPantryData(view.data)) {
       throw new Error('Folded pantry view has no valid data');
     }
@@ -590,11 +601,20 @@ export async function reSeedNewSpace(
   source: FoldedViewSource,
   options: ReSeedNewSpaceOptions
 ): Promise<RepositoryResult<SeedApplyResult>> {
+  if (!repository || typeof repository.applySeedPlan !== 'function') {
+    return fail<SeedApplyResult>('invalid-input', 'A new shared pantry repository is required');
+  }
+  let data: PantryData;
   try {
-    if (!repository || typeof repository.applySeedPlan !== 'function') {
-      return fail<SeedApplyResult>('invalid-input', 'A new shared pantry repository is required');
-    }
-    const data = await resolveFoldedViewData(source);
+    data = await resolveFoldedViewData(source);
+  } catch (error) {
+    return fail<SeedApplyResult>(
+      isStrictViewSource(source) ? 'storage' : 'invalid-input',
+      `Could not read folded pantry view for new Space: ${errorMessage(error)}`,
+      error
+    );
+  }
+  try {
     return await seedSharedPantry(repository, data, {
       mode: 'seed',
       operationId: options?.operationId ?? '',

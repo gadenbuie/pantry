@@ -253,6 +253,30 @@ test('export reads the cached folded shared view offline and matches the backup 
   assert.match(SHARED_BACKUP_GUIDANCE, /never deletes or rewrites another member/);
 });
 
+test('export fails on storage list/get errors instead of returning an empty or partial backup', async () => {
+  for (const mode of ['listKeys', 'get'] as const) {
+    const store: KeyValueStore = {
+      async listKeys() {
+        if (mode === 'listKeys') throw new Error('storage down');
+        return ['pantry-prod-sync-v1/cache/seed'];
+      },
+      async get() {
+        if (mode === 'get') throw new Error('storage down');
+        return undefined;
+      },
+      async put() {},
+      async delete() {},
+      async clearPrefix() {}
+    };
+    const repo = makeRepo(store);
+    await assert.rejects(
+      () => exportSharedPantryBackup(repo, { profile: 'prod', now: 1_700_000_000_000 }),
+      /storage down/,
+      `export must reject when ${mode} fails`
+    );
+  }
+});
+
 test('restore merges backup items and quantities without touching other members records', async () => {
   const targetStore = new InMemoryKeyValueStore();
   const targetRepo = makeRepo(targetStore, prodAlice, { now: () => 20_000 });
