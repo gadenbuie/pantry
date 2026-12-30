@@ -1,30 +1,10 @@
-import { get, writable } from 'svelte/store';
 import { stockStatus } from './pantry.ts';
-import { STORAGE_KEYS } from './profile.ts';
+import { localShoppingRepository } from './repository/localShoppingRepository.ts';
+import type { RepositoryResult } from './repository/pantryRepository.ts';
+import type { SyncShoppingRepository } from './repository/shoppingRepository.ts';
 import type { PantryItem } from './types.ts';
 
-const SHOPPING_STORAGE_KEY = STORAGE_KEYS.shoppingList;
-const MAX_SELECTED = 1000;
-
-export function sanitizeShoppingIds(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    if (typeof entry !== 'string') continue;
-    const id = entry.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    ids.push(id);
-    if (ids.length >= MAX_SELECTED) break;
-  }
-  return ids;
-}
-
-export function toggleShoppingId(ids: string[], id: string): string[] {
-  if (!id) return ids;
-  return ids.includes(id) ? ids.filter((entry) => entry !== id) : [...ids, id];
-}
+export { sanitizeShoppingIds, toggleShoppingId } from './repository/localShoppingRepository.ts';
 
 /**
  * Resolves stored selected IDs against current pantry items, so deleted items
@@ -40,46 +20,38 @@ export function selectedShoppingItems(items: PantryItem[], selectedIds: string[]
     });
 }
 
-function loadInitialShoppingIds(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(SHOPPING_STORAGE_KEY);
-    return raw ? sanitizeShoppingIds(JSON.parse(raw)) : [];
-  } catch {
-    return [];
-  }
+function unwrap<T>(result: RepositoryResult<T>): T {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
 }
 
-function createShoppingListStore() {
-  const store = writable<string[]>(loadInitialShoppingIds());
-  store.subscribe((value) => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(SHOPPING_STORAGE_KEY, JSON.stringify(value));
-    } catch (error) {
-      console.warn('Could not save shopping list', error);
-    }
-  });
-
+/**
+ * Svelte-store-compatible facade over a synchronous shopping-list repository.
+ * The exported method signatures match the original localStorage store so UI
+ * and tests are unchanged; local persistence lives in the local adapter.
+ */
+export function createShoppingFacade(repository: SyncShoppingRepository) {
   return {
-    subscribe: store.subscribe,
+    subscribe: repository.subscribe,
 
-    toggle(id: string) {
-      store.update((ids) => toggleShoppingId(ids, id));
+    toggle(id: string): void {
+      unwrap(repository.toggle(id));
     },
 
-    remove(id: string) {
-      store.update((ids) => (ids.includes(id) ? ids.filter((entry) => entry !== id) : ids));
+    remove(id: string): void {
+      unwrap(repository.remove(id));
     },
 
-    clear() {
-      store.set([]);
+    clear(): void {
+      unwrap(repository.clear());
     },
 
     has(id: string): boolean {
-      return get(store).includes(id);
+      return repository.has(id);
     }
   };
 }
 
-export const shoppingList = createShoppingListStore();
+export type ShoppingListFacade = ReturnType<typeof createShoppingFacade>;
+
+export const shoppingList = createShoppingFacade(localShoppingRepository);
