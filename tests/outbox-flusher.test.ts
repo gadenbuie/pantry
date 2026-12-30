@@ -649,6 +649,163 @@ test('cancel on sign-out aborts the in-flight request and leaves entries queued'
   assert.equal(await harness.store.get(cachedKey), 'local-data');
 });
 
+test('cancel during agent resolution stops before marking the entry in flight or sending', async () => {
+  const entered = deferred();
+  const release = deferred();
+  const harness = createHarness({
+    getAgent: async () => {
+      entered.resolve();
+      await release.promise;
+      return {
+        did: ALICE_DID,
+        fetchHandler: async () => new Response('{}', { status: 200 })
+      };
+    }
+  });
+  const entries = await enqueueAll(harness.outbox, harness.now);
+
+  const pendingFlush = harness.flusher.flush();
+  await entered.promise;
+  harness.auth.activeDid = null;
+  harness.flusher.cancel();
+  release.resolve();
+
+  const result = await pendingFlush;
+  assert.deepEqual(result, { acked: 0, failed: 0, stopped: 'canceled' });
+  assert.equal(harness.transport.calls.length, 0, 'no request is sent after cancel during resolveAgent');
+  assert.deepEqual(
+    (await harness.outbox.list(SCOPE)).map((entry) => ({
+      id: entry.id,
+      status: entry.status,
+      attempts: entry.attempts
+    })),
+    entries.map((entry) => ({ id: entry.id, status: 'pending', attempts: 0 }))
+  );
+});
+
+test('cancel during markInFlight marks the entry failed for retry and sends nothing', async () => {
+  const harness = createHarness();
+  const entries = await enqueueAll(harness.outbox, harness.now);
+  const entered = deferred();
+  const release = deferred();
+  const originalMarkInFlight = harness.outbox.markInFlight.bind(harness.outbox);
+  harness.outbox.markInFlight = async (scope, entryId, now) => {
+    entered.resolve();
+    await release.promise;
+    return originalMarkInFlight(scope, entryId, now);
+  };
+
+  const pendingFlush = harness.flusher.flush();
+  await entered.promise;
+  harness.auth.activeDid = null;
+  harness.flusher.cancel();
+  release.resolve();
+
+  const result = await pendingFlush;
+  assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'canceled' });
+  assert.equal(harness.transport.calls.length, 0, 'no request is sent after cancel during markInFlight');
+  const storedFirst = await harness.outbox.get(SCOPE, entries[0]!.id);
+  assert.ok(storedFirst, 'canceled entry stays in the outbox for retry');
+  assert.equal(storedFirst.status, 'failed');
+  assert.equal(storedFirst.attempts, 1);
+  const storedSecond = await harness.outbox.get(SCOPE, entries[1]!.id);
+  assert.equal(storedSecond?.status, 'pending');
+  assert.equal(storedSecond?.attempts, 0);
+});
+
+test('cancel during refresh agent resolution stops without sending a retry', async () => {
+  let resolveCalls = 0;
+  const enteredRefreshAgent = deferred();
+  const releaseRefreshAgent = deferred();
+  const harness = createHarness({
+    getAgent: async () => {
+      resolveCalls += 1;
+      if (resolveCalls === 1) {
+        return {
+          did: ALICE_DID,
+          fetchHandler: async () => new Response('{}', { status: 200 })
+        };
+      }
+      enteredRefreshAgent.resolve();
+      await releaseRefreshAgent.promise;
+      return {
+        did: ALICE_DID,
+        fetchHandler: async () => new Response('{}', { status: 200 })
+      };
+    }
+  });
+  const entries = await enqueueAll(harness.outbox, harness.now);
+  harness.transport.handler = () => {
+    throw new TransportError({
+      kind: 'auth',
+      code: 'TokenExpired',
+      status: 401,
+      retryable: false,
+      message: 'token expired'
+    });
+  };
+  harness.auth.refreshImpl = async () => {
+    harness.auth.activeDid = ALICE_DID;
+    return profileFor(ALICE_DID);
+  };
+
+  const pendingFlush = harness.flusher.flush();
+  await enteredRefreshAgent.promise;
+  harness.auth.activeDid = null;
+  harness.flusher.cancel();
+  releaseRefreshAgent.resolve();
+
+  const result = await pendingFlush;
+  assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'canceled' });
+  assert.equal(harness.transport.calls.length, 1, 'no retry is sent after cancel during refresh resolution');
+  assert.equal(harness.auth.refreshCalls, 1);
+  const storedFirst = await harness.outbox.get(SCOPE, entries[0]!.id);
+  assert.ok(storedFirst);
+  assert.equal(storedFirst.status, 'failed');
+  assert.equal(storedFirst.attempts, 1);
+});
+
+test('cancel during a refresh retry that still completes does not ack the entry', async () => {
+  const harness = createHarness();
+  const entries = await enqueueAll(harness.outbox, harness.now);
+  const retryStarted = deferred();
+  const releaseRetry = deferred();
+  let calls = 0;
+  harness.transport.handler = async (call) => {
+    calls += 1;
+    if (calls === 1) {
+      throw new TransportError({
+        kind: 'auth',
+        code: 'TokenExpired',
+        status: 401,
+        retryable: false,
+        message: 'token expired'
+      });
+    }
+    assert.ok(call.input.signal);
+    retryStarted.resolve();
+    await releaseRetry.promise;
+  };
+  harness.auth.refreshImpl = async () => {
+    harness.auth.activeDid = ALICE_DID;
+    return profileFor(ALICE_DID);
+  };
+
+  const pendingFlush = harness.flusher.flush();
+  await retryStarted.promise;
+  harness.auth.activeDid = null;
+  harness.flusher.cancel();
+  releaseRetry.resolve();
+
+  const result = await pendingFlush;
+  assert.deepEqual(result, { acked: 0, failed: 1, stopped: 'canceled' });
+  assert.equal(harness.transport.calls.length, 2);
+  const storedFirst = await harness.outbox.get(SCOPE, entries[0]!.id);
+  assert.ok(storedFirst, 'refresh retry success after cancel is not acked');
+  assert.equal(storedFirst.status, 'failed');
+  assert.equal((await harness.outbox.get(SCOPE, entries[1]!.id))?.status, 'pending');
+});
+
 test('cancel before a scheduled flush starts leaves entries untouched', async () => {
   const harness = createHarness();
   const entries = await enqueueAll(harness.outbox, harness.now);

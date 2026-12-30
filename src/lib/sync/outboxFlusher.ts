@@ -160,6 +160,9 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
         };
       }
       const agent = await resolveAgent();
+      if (cancelVersion !== version) {
+        return { ok: false, error: new Error('Outbox flush canceled'), canceled: true };
+      }
       if (!agent) {
         return {
           ok: false,
@@ -200,6 +203,10 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
         break;
       }
       const agent = await resolveAgent();
+      if (cancelVersion !== version) {
+        result.stopped = 'canceled';
+        break;
+      }
       if (!agent) {
         result.stopped = 'signed-out';
         break;
@@ -212,10 +219,23 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
         // Another actor acked or changed the entry after the snapshot.
         continue;
       }
+      if (cancelVersion !== version) {
+        await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+        result.failed += 1;
+        result.stopped = 'canceled';
+        break;
+      }
 
       const controller = new AbortController();
       activeController = controller;
       try {
+        if (cancelVersion !== version || controller.signal.aborted) {
+          await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+          result.failed += 1;
+          result.stopped = 'canceled';
+          break;
+        }
+
         let failure: TransportError | null = null;
         try {
           await send(agent, entry, controller.signal);
@@ -224,6 +244,12 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
         }
 
         if (!failure) {
+          if (cancelVersion !== version || controller.signal.aborted) {
+            await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+            result.failed += 1;
+            result.stopped = 'canceled';
+            break;
+          }
           await outbox.ack(scope, entry.id);
           result.acked += 1;
           continue;
@@ -246,14 +272,29 @@ export function createOutboxFlusher(options: OutboxFlusherOptions): OutboxFlushe
             result.stopped = refreshed.canceled ? 'canceled' : 'auth';
             break;
           }
+          if (cancelVersion !== version || controller.signal.aborted) {
+            await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+            result.failed += 1;
+            result.stopped = 'canceled';
+            break;
+          }
 
+          failure = null;
           try {
             await send(refreshed.agent, entry, controller.signal);
+          } catch (retryError) {
+            failure = classifyError(retryError);
+          }
+          if (!failure) {
+            if (cancelVersion !== version || controller.signal.aborted) {
+              await outbox.markFailed(scope, entry.id, new Error('Outbox flush canceled'));
+              result.failed += 1;
+              result.stopped = 'canceled';
+              break;
+            }
             await outbox.ack(scope, entry.id);
             result.acked += 1;
             continue;
-          } catch (retryError) {
-            failure = classifyError(retryError);
           }
         }
 
