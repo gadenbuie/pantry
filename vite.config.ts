@@ -10,6 +10,26 @@ function offlineAssetManifest(): Plugin {
   return {
     name: 'pantry-offline-assets',
     closeBundle() {
+      // OAuth client metadata is a static file at the app origin root; fail the
+      // build if Vite did not copy public/client-metadata.json into dist.
+      const metadataPath = resolve(process.cwd(), 'dist/client-metadata.json');
+      try {
+        const metadata = JSON.parse(readFileSync(metadataPath, 'utf8')) as {
+          client_id?: unknown;
+          redirect_uris?: unknown;
+        };
+        if (
+          typeof metadata.client_id !== 'string' ||
+          !Array.isArray(metadata.redirect_uris) ||
+          metadata.redirect_uris.length === 0
+        ) {
+          throw new Error('unexpected client metadata shape');
+        }
+      } catch (error) {
+        throw new Error(
+          `dist/client-metadata.json is missing or invalid: ${(error as Error).message}`
+        );
+      }
       const assetsDir = resolve(process.cwd(), 'dist/assets');
       let files: string[] = [];
       try {
