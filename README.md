@@ -71,7 +71,7 @@ Practical guidance:
 
 ## Shared household sync (optional)
 
-Shared sync is **opt-in** in **Settings → Household sync** and requires each participating member to have their own AT Protocol account on a PDS (for example a Bluesky account or any compatible PDS provider of the household's choice). Local-only mode stays account-free and works offline; any sign-in, network, or sync failure falls back to the local pantry and leaves queued changes intact.
+Shared sync is **opt-in** in **Settings → Household sync** and requires each participating member to have their own AT Protocol account on a PDS (for example a Bluesky account or any compatible PDS provider of the household's choice). Local-only mode stays account-free and works offline. Sign-in, activation, and auth failures (including a launch-time restore failure) fall back to the untouched local pantry; network or sync failures while a Space is active keep the cached shared view, leave queued changes on this device, and show error/retry status until sync recovers.
 
 Shared sync authenticates against the stable public HTTPS origin configured in `src/lib/atproto/config.ts` (`https://pantry.grrrck.xyz/`, mirrored by `public/client-metadata.json`). Local LAN servers (`npm run dev`, `npm run dev:lan`, `npm run lan`) remain local-only: OAuth callback handling and session restore only run on that exact public origin. Publishing the static site, custom domain/DNS, and Pantry Lexicons is a separate operator setup step and is not performed by the local instructions above.
 
@@ -97,7 +97,7 @@ Shared sync authenticates against the stable public HTTPS origin configured in `
 Open **Settings → Household sync → Leave or sign out** (the **Leave household sync** sheet):
 
 - **Download household backup** saves the current folded view offline from cached records (strictly failing rather than exporting partial/empty data); **Import and merge backup** is also available from Settings.
-- **Download own records** exports only records authored by your account (raw record data plus schema/URI metadata), using cached records offline and optionally refreshing from your PDS. Failures degrade to cached copies and mark the export as partial; credentials are never included.
+- **Download own records** exports only records authored by your account (raw record data plus schema/URI metadata) from this device's cached records, working offline. The export is marked partial if the cached records could not be read completely; credentials are never included. (The underlying `exportOwnRecords` helper can optionally refresh from a supplied Space transport, but the shipped sheet leaves that transport unwired.)
 - **Sign out and leave Space** requires confirmation (**Sign out and leave**), clears this device's session and active Space, returns the app to local-only storage, and keeps your local pantry, pending Put away scans, and shopping list untouched. It does not delete records already stored in the Space or on the PDS.
 - **If the authority leaves or deactivates**, the Space may stop working, and records authored only by an unavailable member may no longer be readable. Your recovery path is to export your own records and use **Re-seed a new Space**, which creates a new Space, seeds your current folded pantry view as your own authored metadata/opening movements, and leaves old Space and local data untouched. Space deletion is not auto-purged from this device's cache or outbox.
 
