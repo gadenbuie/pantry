@@ -50,14 +50,18 @@ export function isAuthError(error: unknown): error is AuthError {
   return error instanceof AuthError;
 }
 
-const EXPECTED_SESSION_ERROR_NAMES = new Set([
+const TOKEN_ERROR_CLASS_NAMES = new Set([
   'TokenRefreshError',
   'TokenRevokedError',
-  'TokenInvalidError',
+  'TokenInvalidError'
+]);
+
+const SESSION_ERROR_CLASS_NAMES = new Set([
+  ...TOKEN_ERROR_CLASS_NAMES,
   'AuthMethodUnsatisfiableError'
 ]);
 
-const TRANSIENT_ERROR_NAMES = new Set(['FetchError', 'FetchRequestError', 'FetchResponseError']);
+const FETCH_ERROR_CLASS_NAMES = new Set(['FetchError', 'FetchRequestError', 'FetchResponseError']);
 
 const CONFIG_ERROR_CODES = new Set([
   'invalid_scope',
@@ -67,12 +71,112 @@ const CONFIG_ERROR_CODES = new Set([
   'unauthorized_client'
 ]);
 
+const AUTH_METHOD_UNSATISFIABLE_MESSAGES = [
+  /^Client authentication method ".+" no longer supported$/,
+  /^Failed to load private key$/,
+  /^Unsupported auth method /
+];
+
+type SdkErrorFamily = 'session' | 'callback' | 'response' | 'fetch';
+
+interface SdkErrorMatch {
+  family: SdkErrorFamily;
+  className: string;
+}
+
 function errorName(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'name' in error) {
     const name = (error as { name?: unknown }).name;
     if (typeof name === 'string') return name;
   }
   return '';
+}
+
+/**
+ * The SDK error classes extend Error without setting `.name`, so their `name`
+ * property is always "Error". Their constructor names still identify them
+ * (unless a minifier renames us), which is why matching also uses the
+ * documented own-property shapes below.
+ */
+function errorConstructorName(error: unknown): string {
+  if (typeof error !== 'object' || error === null) return '';
+  const constructor = (error as { constructor?: unknown }).constructor;
+  if (typeof constructor !== 'function') return '';
+  const name = (constructor as { name?: unknown }).name;
+  return typeof name === 'string' ? name : '';
+}
+
+function hasField(error: unknown, key: string): boolean {
+  return typeof error === 'object' && error !== null && key in error;
+}
+
+function isTokenErrorShape(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as { sub?: unknown }).sub === 'string' &&
+    typeof (error as { message?: unknown }).message === 'string'
+  );
+}
+
+function isCallbackErrorShape(error: unknown): boolean {
+  return hasField(error, 'params') && hasField(error, 'state') && readCallbackParams(error) !== null;
+}
+
+function isResponseErrorShape(error: unknown): boolean {
+  return (
+    hasField(error, 'response') &&
+    hasField(error, 'payload') &&
+    hasField(error, 'error') &&
+    hasField(error, 'errorDescription') &&
+    readStatusFromResponse(error) !== undefined
+  );
+}
+
+function isFetchErrorShape(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('statusCode' in error)) return false;
+  const statusCode = (error as { statusCode?: unknown }).statusCode;
+  return typeof statusCode === 'number' && Number.isFinite(statusCode);
+}
+
+function detectSdkError(error: unknown): SdkErrorMatch | null {
+  const className = errorConstructorName(error);
+  const message = errorMessage(error);
+
+  if (SESSION_ERROR_CLASS_NAMES.has(className)) {
+    return { family: 'session', className };
+  }
+  if (isTokenErrorShape(error)) {
+    return {
+      family: 'session',
+      className: TOKEN_ERROR_CLASS_NAMES.has(className) ? className : 'TokenError'
+    };
+  }
+  if (AUTH_METHOD_UNSATISFIABLE_MESSAGES.some((pattern) => pattern.test(message))) {
+    return { family: 'session', className: 'AuthMethodUnsatisfiableError' };
+  }
+
+  if (className === 'OAuthCallbackError' || isCallbackErrorShape(error)) {
+    return { family: 'callback', className: 'OAuthCallbackError' };
+  }
+
+  if (className === 'OAuthResponseError' || isResponseErrorShape(error)) {
+    return { family: 'response', className: 'OAuthResponseError' };
+  }
+
+  if (FETCH_ERROR_CLASS_NAMES.has(className)) {
+    return { family: 'fetch', className };
+  }
+  if (isFetchErrorShape(error)) {
+    const inferred = hasField(error, 'request')
+      ? 'FetchRequestError'
+      : hasField(error, 'response')
+        ? 'FetchResponseError'
+        : 'FetchError';
+    return { family: 'fetch', className: inferred };
+  }
+
+  return null;
 }
 
 function errorMessage(error: unknown): string {
@@ -114,8 +218,9 @@ function readStatusFromResponse(error: unknown): number | undefined {
 
 /**
  * Classify SDK, fetch, and callback failures into stable auth error kinds. The
- * SDK classes are matched by name so this module never needs a runtime import
- * of the OAuth package (keeping it lazy) and fakes can emulate the same shapes.
+ * SDK classes are matched by constructor name and their documented own-property
+ * shapes, so this module never needs a runtime import of the OAuth package
+ * (keeping it lazy) and fakes can emulate the same shapes without `.name`.
  */
 export function normalizeAuthError(error: unknown): AuthError {
   if (error instanceof AuthError) return error;
@@ -123,11 +228,12 @@ export function normalizeAuthError(error: unknown): AuthError {
   const name = errorName(error);
   const message = errorMessage(error);
   const codeField = readStringField(error, 'error') ?? readStringField(error, 'code');
+  const sdkError = detectSdkError(error);
 
-  if (EXPECTED_SESSION_ERROR_NAMES.has(name)) {
+  if (sdkError?.family === 'session') {
     return new AuthError({
       kind: 'session',
-      code: codeField ?? name,
+      code: codeField ?? sdkError.className,
       expectedSession: true,
       retryable: false,
       message,
@@ -135,7 +241,7 @@ export function normalizeAuthError(error: unknown): AuthError {
     });
   }
 
-  if (name === 'OAuthCallbackError') {
+  if (sdkError?.family === 'callback') {
     const params = readCallbackParams(error);
     const oauthError = params?.get('error') ?? undefined;
     const description = params?.get('error_description') ?? undefined;
@@ -150,7 +256,7 @@ export function normalizeAuthError(error: unknown): AuthError {
     });
   }
 
-  if (name === 'OAuthResponseError') {
+  if (sdkError?.family === 'response') {
     const status = readNumberField(error, 'status') ?? readStatusFromResponse(error);
     const payload = readObjectField(error, 'payload');
     const code = codeField ?? (payload ? readStringField(payload, 'error') : undefined);
@@ -206,10 +312,10 @@ export function normalizeAuthError(error: unknown): AuthError {
     });
   }
 
-  if (TRANSIENT_ERROR_NAMES.has(name)) {
+  if (sdkError?.family === 'fetch') {
     return new AuthError({
       kind: 'transient',
-      code: name,
+      code: sdkError.className,
       retryable: true,
       message,
       cause: error

@@ -42,6 +42,98 @@ function namedError(name: string, message: string, extra: Record<string, unknown
   return Object.assign(error, extra);
 }
 
+// SDK error classes extend Error without setting `.name`, and carry their
+// documented own properties. These fakes mirror the installed package shapes.
+class TokenRefreshError extends Error {
+  readonly sub: string;
+  constructor(sub: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.sub = sub;
+  }
+}
+
+class TokenRevokedError extends Error {
+  readonly sub: string;
+  constructor(sub: string, message = `The session for "${sub}" was successfully revoked`) {
+    super(message);
+    this.sub = sub;
+  }
+}
+
+class TokenInvalidError extends Error {
+  readonly sub: string;
+  constructor(sub: string, message = `The session for "${sub}" is invalid`) {
+    super(message);
+    this.sub = sub;
+  }
+}
+
+class AuthMethodUnsatisfiableError extends Error {}
+
+class OAuthCallbackError extends Error {
+  readonly params: URLSearchParams;
+  readonly state?: string;
+  constructor(params: URLSearchParams, message?: string, state?: string, cause?: unknown) {
+    super(
+      message ?? params.get('error_description') ?? 'OAuth callback error',
+      cause !== undefined ? { cause } : undefined
+    );
+    this.params = params;
+    this.state = state;
+  }
+}
+
+class OAuthResponseError extends Error {
+  readonly response: Response;
+  readonly payload?: Record<string, unknown>;
+  readonly error?: string;
+  readonly errorDescription?: string;
+  constructor(response: Response, payload?: Record<string, unknown>) {
+    const error = typeof payload?.error === 'string' ? payload.error : undefined;
+    const errorDescription =
+      typeof payload?.error_description === 'string' ? payload.error_description : undefined;
+    super(`OAuth ${error ? `"${error}"` : 'unknown'} error${errorDescription ? `: ${errorDescription}` : ''}`);
+    this.response = response;
+    this.payload = payload;
+    this.error = error;
+    this.errorDescription = errorDescription;
+  }
+  get status(): number {
+    return this.response.status;
+  }
+  get headers(): Headers {
+    return this.response.headers;
+  }
+}
+
+class FetchError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.statusCode = statusCode;
+  }
+}
+
+class FetchRequestError extends FetchError {
+  readonly request: Request;
+  constructor(request: Request, statusCode: number, message: string, options?: ErrorOptions) {
+    super(statusCode, message, options);
+    this.request = request;
+  }
+}
+
+class FetchResponseError extends FetchError {
+  readonly response: Response;
+  constructor(response: Response, statusCode: number, message: string, options?: ErrorOptions) {
+    super(statusCode, message, options);
+    this.response = response;
+  }
+}
+
+function fetchRequestError(message: string, statusCode = 502): FetchRequestError {
+  return new FetchRequestError(new Request('https://pds.example/xrpc'), statusCode, message);
+}
+
 function createTokenInfo(overrides: Partial<TokenInfoLike> = {}): TokenInfoLike {
   return {
     expiresAt: new Date('2027-01-01T00:00:00Z'),
@@ -343,13 +435,13 @@ test('handleCallback maps SDK callback errors to callback or config errors', asy
   const { service, client } = createHarness();
   const params = new URLSearchParams({ state: 's', error: 'access_denied' });
 
-  client.initCallbackError = namedError('OAuthCallbackError', 'Access denied', {
-    params: new URLSearchParams({
+  client.initCallbackError = new OAuthCallbackError(
+    new URLSearchParams({
       state: 's',
       error: 'access_denied',
       error_description: 'User denied access'
     })
-  });
+  );
   await assert.rejects(
     () => service.handleCallback(params),
     (error: unknown) =>
@@ -360,9 +452,9 @@ test('handleCallback maps SDK callback errors to callback or config errors', asy
       error.retryable === false
   );
 
-  client.initCallbackError = namedError('OAuthCallbackError', 'Invalid scope', {
-    params: new URLSearchParams({ state: 's', error: 'invalid_scope' })
-  });
+  client.initCallbackError = new OAuthCallbackError(
+    new URLSearchParams({ state: 's', error: 'invalid_scope' })
+  );
   await assert.rejects(
     () => service.handleCallback(params),
     (error: unknown) =>
@@ -393,7 +485,7 @@ test('restore loads a session by DID with the requested refresh mode', async () 
 
 test('restore normalizes expected session errors and transient network errors', async () => {
   const expected = createHarness();
-  expected.client.restoreError = namedError('TokenRevokedError', 'Session revoked');
+  expected.client.restoreError = new TokenRevokedError(DID, 'Session revoked');
   await assert.rejects(
     () => expected.service.restore(DID),
     (error: unknown) =>
@@ -406,7 +498,7 @@ test('restore normalizes expected session errors and transient network errors', 
   assert.equal(expected.service.activeDid, null);
 
   const transient = createHarness();
-  transient.client.restoreError = namedError('FetchRequestError', 'Network offline');
+  transient.client.restoreError = fetchRequestError('Network offline');
   await assert.rejects(
     () => transient.service.restore(DID),
     (error: unknown) =>
@@ -471,7 +563,7 @@ test('expected refresh failure clears the active session while transient failure
   const expected = createHarness();
   const expectedSession = new FakeSession(DID, [
     createTokenInfo(),
-    namedError('TokenRefreshError', 'Refresh token invalid')
+    new TokenRefreshError(DID, 'Refresh token invalid')
   ]);
   expected.client.initResult = { session: expectedSession };
   await expected.service.initialize();
@@ -490,7 +582,7 @@ test('expected refresh failure clears the active session while transient failure
   const transient = createHarness();
   const transientSession = new FakeSession(DID, [
     createTokenInfo(),
-    namedError('FetchRequestError', 'Offline')
+    fetchRequestError('Offline')
   ]);
   transient.client.initResult = { session: transientSession };
   await transient.service.initialize();
@@ -515,14 +607,14 @@ test('fetch uses the session fetchHandler and clears only on expected session er
   assert.equal(response.status, 200);
   assert.deepEqual(session.fetchCalls, [{ path: '/xrpc/com.example.test', init }]);
 
-  session.fetchResult = namedError('FetchRequestError', 'Offline');
+  session.fetchResult = fetchRequestError('Offline');
   await assert.rejects(
     () => service.fetch('/xrpc/com.example.test'),
     (error: unknown) => isAuthError(error) && error.kind === 'transient'
   );
   assert.equal(service.activeDid, DID, 'transient fetch errors keep the session');
 
-  session.fetchResult = namedError('TokenInvalidError', 'Token rejected');
+  session.fetchResult = new TokenInvalidError(DID, 'Token rejected');
   await assert.rejects(
     () => service.fetch('/xrpc/com.example.test'),
     (error: unknown) =>
@@ -548,7 +640,7 @@ test('signOut revokes by DID, clears active state, and preserves session cleanup
   const failing = createHarness();
   failing.client.initResult = { session: new FakeSession() };
   await failing.service.initialize();
-  failing.client.revokeError = namedError('FetchRequestError', 'Offline');
+  failing.client.revokeError = fetchRequestError('Offline');
   await assert.rejects(
     () => failing.service.signOut(),
     (error: unknown) =>
@@ -574,7 +666,7 @@ test('constructing the client wires onSessionDeleted and onSessionUpdated callba
   assert.equal(events[0].type, 'updated');
   assert.equal(events[0].did, DID);
 
-  state.clientOptions?.onSessionDeleted?.(DID, namedError('TokenRevokedError', 'Revoked'));
+  state.clientOptions?.onSessionDeleted?.(DID, new TokenRevokedError(DID, 'Revoked'));
   assert.equal(service.activeDid, null);
   assert.equal(events[1].type, 'deleted');
   assert.equal(events[1].did, DID);
@@ -595,71 +687,77 @@ test('hasPantryScope requires atproto plus the Pantry Space type', () => {
 });
 
 test('normalizeAuthError classifies session, callback, config, transient, and unexpected errors', () => {
-  for (const name of [
-    'TokenRefreshError',
-    'TokenRevokedError',
-    'TokenInvalidError',
-    'AuthMethodUnsatisfiableError'
-  ]) {
-    const error = normalizeAuthError(namedError(name, `${name} message`));
-    assert.equal(error.kind, 'session', name);
-    assert.equal(error.expectedSession, true, name);
-    assert.equal(error.retryable, false, name);
-    assert.equal(error.code, name, name);
+  assert.equal(new TokenRefreshError(DID, 'x').name, 'Error');
+  assert.equal(new OAuthCallbackError(new URLSearchParams()).name, 'Error');
+  assert.equal(new OAuthResponseError(new Response(null, { status: 400 })).name, 'Error');
+  assert.equal(fetchRequestError('x').name, 'Error');
+
+  const sessionCases: Array<[string, Error]> = [
+    ['TokenRefreshError', new TokenRefreshError(DID, 'TokenRefreshError message')],
+    ['TokenRevokedError', new TokenRevokedError(DID)],
+    ['TokenInvalidError', new TokenInvalidError(DID)],
+    ['AuthMethodUnsatisfiableError', new AuthMethodUnsatisfiableError('Failed auth method')]
+  ];
+  for (const [name, error] of sessionCases) {
+    const normalized = normalizeAuthError(error);
+    assert.equal(normalized.kind, 'session', name);
+    assert.equal(normalized.expectedSession, true, name);
+    assert.equal(normalized.retryable, false, name);
+    assert.equal(normalized.code, name, name);
   }
 
   const denied = normalizeAuthError(
-    namedError('OAuthCallbackError', 'Denied', {
-      params: new URLSearchParams({ error: 'access_denied', error_description: 'No thanks' })
-    })
+    new OAuthCallbackError(
+      new URLSearchParams({ error: 'access_denied', error_description: 'No thanks' })
+    )
   );
   assert.equal(denied.kind, 'callback');
   assert.equal(denied.code, 'access_denied');
   assert.equal(denied.message, 'No thanks');
 
   const badScope = normalizeAuthError(
-    namedError('OAuthCallbackError', 'Invalid', {
-      params: new URLSearchParams({ error: 'invalid_scope' })
-    })
+    new OAuthCallbackError(new URLSearchParams({ error: 'invalid_scope' }))
   );
   assert.equal(badScope.kind, 'config');
   assert.equal(badScope.code, 'invalid_scope');
 
   const rateLimited = normalizeAuthError(
-    namedError('OAuthResponseError', 'Too many requests', { status: 429, error: 'rate_limited' })
+    new OAuthResponseError(new Response(null, { status: 429 }), { error: 'rate_limited' })
   );
   assert.equal(rateLimited.kind, 'transient');
   assert.equal(rateLimited.status, 429);
   assert.equal(rateLimited.retryable, true);
 
   const unavailable = normalizeAuthError(
-    namedError('OAuthResponseError', 'Unavailable', { response: { status: 503 } })
+    new OAuthResponseError(new Response(null, { status: 503 }))
   );
   assert.equal(unavailable.kind, 'transient');
   assert.equal(unavailable.status, 503);
   assert.equal(unavailable.retryable, true);
 
   const invalidGrant = normalizeAuthError(
-    namedError('OAuthResponseError', 'Bad grant', { status: 400, error: 'invalid_grant' })
+    new OAuthResponseError(new Response(null, { status: 400 }), { error: 'invalid_grant' })
   );
   assert.equal(invalidGrant.kind, 'session');
   assert.equal(invalidGrant.expectedSession, true);
   assert.equal(invalidGrant.retryable, false);
 
   const payloadScope = normalizeAuthError(
-    namedError('OAuthResponseError', 'Bad scope', {
-      status: 400,
-      payload: { error: 'invalid_scope' }
-    })
+    new OAuthResponseError(new Response(null, { status: 400 }), { error: 'invalid_scope' })
   );
   assert.equal(payloadScope.kind, 'config');
   assert.equal(payloadScope.code, 'invalid_scope');
 
-  for (const name of ['FetchError', 'FetchRequestError', 'FetchResponseError']) {
-    const error = normalizeAuthError(namedError(name, 'Offline'));
-    assert.equal(error.kind, 'transient', name);
-    assert.equal(error.retryable, true, name);
-    assert.equal(error.code, name, name);
+  const fetchCases: Array<[string, Error]> = [
+    ['FetchError', new FetchError(503, 'Offline')],
+    ['FetchRequestError', fetchRequestError('Offline')],
+    ['FetchResponseError', new FetchResponseError(new Response(null, { status: 503 }), 503, 'Offline')]
+  ];
+  for (const [name, error] of fetchCases) {
+    const normalized = normalizeAuthError(error);
+    assert.equal(normalized.kind, 'transient', name);
+    assert.equal(normalized.retryable, true, name);
+    assert.equal(normalized.code, name, name);
   }
 
   const aborted = normalizeAuthError(namedError('AbortError', 'Aborted'));
@@ -676,6 +774,72 @@ test('normalizeAuthError classifies session, callback, config, transient, and un
 
   const existing = new AuthError({ kind: 'config', code: 'x', message: 'Already normalized' });
   assert.equal(normalizeAuthError(existing), existing);
+});
+
+test('normalizeAuthError classifies SDK error shapes even when constructor names are minified', () => {
+  class MinifiedTokenError extends Error {
+    readonly sub = DID;
+  }
+  Object.defineProperty(MinifiedTokenError, 'name', { value: 'e' });
+  const token = normalizeAuthError(new MinifiedTokenError('Session revoked'));
+  assert.equal(token.kind, 'session');
+  assert.equal(token.expectedSession, true);
+  assert.equal(token.retryable, false);
+  assert.equal(token.code, 'TokenError');
+
+  class MinifiedAuthMethodError extends Error {}
+  Object.defineProperty(MinifiedAuthMethodError, 'name', { value: 'e' });
+  const authMethod = normalizeAuthError(
+    new MinifiedAuthMethodError('Client authentication method "none" no longer supported')
+  );
+  assert.equal(authMethod.kind, 'session');
+  assert.equal(authMethod.code, 'AuthMethodUnsatisfiableError');
+  assert.equal(authMethod.expectedSession, true);
+
+  class MinifiedCallbackError extends Error {
+    readonly params: URLSearchParams;
+    readonly state: string | undefined = undefined;
+    constructor(params: URLSearchParams) {
+      super('Callback failed');
+      this.params = params;
+    }
+  }
+  Object.defineProperty(MinifiedCallbackError, 'name', { value: 'e' });
+  const callback = normalizeAuthError(
+    new MinifiedCallbackError(new URLSearchParams({ error: 'invalid_scope' }))
+  );
+  assert.equal(callback.kind, 'config');
+  assert.equal(callback.code, 'invalid_scope');
+
+  class MinifiedResponseError extends Error {
+    readonly response: Response;
+    readonly payload: Record<string, unknown>;
+    readonly error: string;
+    readonly errorDescription: string | undefined = undefined;
+    constructor(response: Response, payload: Record<string, unknown>) {
+      super('OAuth error');
+      this.response = response;
+      this.payload = payload;
+      this.error = String(payload.error ?? '');
+    }
+  }
+  Object.defineProperty(MinifiedResponseError, 'name', { value: 'e' });
+  const rateLimited = normalizeAuthError(
+    new MinifiedResponseError(new Response(null, { status: 429 }), { error: 'rate_limited' })
+  );
+  assert.equal(rateLimited.kind, 'transient');
+  assert.equal(rateLimited.status, 429);
+  assert.equal(rateLimited.retryable, true);
+
+  class MinifiedFetchRequestError extends Error {
+    readonly statusCode = 502;
+    readonly request = new Request('https://pds.example/xrpc');
+  }
+  Object.defineProperty(MinifiedFetchRequestError, 'name', { value: 'e' });
+  const network = normalizeAuthError(new MinifiedFetchRequestError('Offline'));
+  assert.equal(network.kind, 'transient');
+  assert.equal(network.code, 'FetchRequestError');
+  assert.equal(network.retryable, true);
 });
 
 // Keep the type import exercised for API shape checking.
