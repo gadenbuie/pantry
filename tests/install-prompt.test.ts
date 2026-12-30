@@ -98,21 +98,36 @@ test('PantryView shows a dismissible borderless install card only before sign-in
     source,
     /\$: showInstallPrompt = Boolean\([\s\S]*?installPrompt &&[\s\S]*?!signedIn &&[\s\S]*?allCount === 0 &&[\s\S]*?queueCount === 0 &&[\s\S]*?listCount === 0[\s\S]*?\)/
   );
-  assert.match(source, /<InstallPromptCard[\s\S]*?onDismiss=\{dismissInstallPrompt\}[\s\S]*?\/>/);
+  assert.match(
+    source,
+    /<InstallPromptCard[\s\S]*?platform=\{installPrompt\.platform\}[\s\S]*?onDismiss=\{dismissInstallPrompt\}[\s\S]*?dismissText="Not now"[\s\S]*?\/>/
+  );
   assert.match(source, /localStorage\.getItem\(STORAGE_KEYS\.installPromptDismissed\)/);
   assert.match(source, /localStorage\.setItem\(STORAGE_KEYS\.installPromptDismissed, '1'\)/);
   assert.match(source, /matchMedia\('\(display-mode: standalone\)'\)/);
-  assert.match(card, /class="install-card"/);
-  assert.match(card, /aria-label="Save Pantry to your Home Screen"/);
+  assert.match(card, /class="install-backdrop"/);
+  assert.match(card, /\{@attach portal\}/);
+  assert.match(card, /document\.body\.appendChild\(node\)/);
+  assert.match(card, /class="install-sheet"/);
+  assert.match(card, /role="dialog"/);
+  assert.match(card, /aria-modal="true"/);
+  assert.match(card, /aria-labelledby="install-prompt-title"/);
   assert.match(card, /aria-label=\{dismissAriaLabel\}/);
-  assert.match(card, /\.install-card \{[\s\S]*?border: 0;/);
-  assert.match(card, /\.install-dismiss \{[\s\S]*?min-height: 44px;/);
-  assert.doesNotMatch(card, /\.install-card \{[^}]*border:\s*1px/);
+  assert.match(card, /\$: showArrow = platform === 'ios';/);
+  assert.match(card, /\{#if showArrow\}[\s\S]*?class="install-arrow"/);
+  assert.match(card, /\.install-backdrop \{[\s\S]*?position: fixed;[\s\S]*?align-items: flex-end;/);
+  assert.match(card, /\.install-sheet \{[\s\S]*?min-height: min\(42dvh, 360px\);[\s\S]*?max-height: min\(64dvh, 560px\);[\s\S]*?border-radius: 26px;/);
+  assert.doesNotMatch(card, /border:\s*1px/);
+  assert.match(card, /\.install-dismiss \{[\s\S]*?width: 44px;[\s\S]*?height: 44px;/);
+  assert.match(card, /@keyframes install-sheet-up/);
+  assert.match(card, /@keyframes install-arrow-bob/);
+  assert.match(card, /@media \(prefers-reduced-motion: reduce\)/);
   assert.match(card, /{#if onCopy}/);
-  assert.match(card, /class="secondary-btn install-copy-btn"/);
+  assert.match(card, /class="primary-btn install-copy-btn"/);
   assert.match(card, /{#if copyStatus}[\s\S]*?role="status"/);
   assert.match(card, /{#if copyError}[\s\S]*?role="alert"/);
   assert.match(card, /{#if onDismiss && dismissText}/);
+  assert.match(card, /window\.addEventListener\('keydown', handleKeydown, true\)/);
 
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(app, /signedIn=\{authState\.phase === 'signed-in'\}/);
@@ -130,7 +145,7 @@ test('JoinSpaceFlow uses a distinct invite install card with Copy invite link an
   assert.match(source, /\$: inviteInstallPrompt =[\s\S]*?invite && !standalone && installPlatform && !inviteInstallDismissed[\s\S]*?installPromptCopy\(installPlatform, 'invite'\)/);
   assert.match(
     source,
-    /<InstallPromptCard[\s\S]*?title=\{inviteInstallPrompt\.title\}[\s\S]*?detail=\{inviteInstallPrompt\.detail\}[\s\S]*?copyLabel="Copy invite link"[\s\S]*?onCopy=\{handleCopyInviteLink\}[\s\S]*?copyStatus=\{inviteCopyStatus\}[\s\S]*?copyError=\{inviteCopyError\}[\s\S]*?dismissText="Continue in browser"[\s\S]*?onDismiss=\{dismissInviteInstallPrompt\}/
+    /<InstallPromptCard[\s\S]*?title=\{inviteInstallPrompt\.title\}[\s\S]*?detail=\{inviteInstallPrompt\.detail\}[\s\S]*?platform=\{installPlatform\}[\s\S]*?copyLabel="Copy invite link"[\s\S]*?onCopy=\{handleCopyInviteLink\}[\s\S]*?copyStatus=\{inviteCopyStatus\}[\s\S]*?copyError=\{inviteCopyError\}[\s\S]*?dismissText="Continue in browser"[\s\S]*?onDismiss=\{dismissInviteInstallPrompt\}/
   );
   const copyHandler =
     source.match(/async function handleCopyInviteLink\(\): Promise<void> \{[\s\S]*?\n  \}/)?.[0] ?? '';

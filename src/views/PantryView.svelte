@@ -243,7 +243,9 @@
     <InstallPromptCard
       title={installPrompt.title}
       detail={installPrompt.detail}
+      platform={installPrompt.platform}
       onDismiss={dismissInstallPrompt}
+      dismissText="Not now"
     />
   {/if}
 

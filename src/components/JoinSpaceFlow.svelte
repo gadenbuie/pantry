@@ -695,6 +695,7 @@
       <InstallPromptCard
         title={inviteInstallPrompt.title}
         detail={inviteInstallPrompt.detail}
+        platform={installPlatform}
         copyLabel="Copy invite link"
         onCopy={handleCopyInviteLink}
         copyStatus={inviteCopyStatus}
