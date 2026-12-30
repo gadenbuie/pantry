@@ -1,5 +1,18 @@
 <script lang="ts">
-  import { pantry } from './lib/store';
+  import { onMount } from 'svelte';
+  import { activePantry } from './lib/store';
+  import { activeRepository } from './lib/repository/activeRepository';
+  import {
+    clearSavedAuthDid,
+    getAppLaunchAuth,
+    startAppLaunchAuth,
+    type LaunchAuthHandle,
+    type LaunchAuthState
+  } from './lib/atproto/init';
+  import { createSpaceService, type CreatedSpace, type SpaceService } from './lib/atproto/space';
+  import type { AuthSessionService } from './lib/atproto/oauth';
+  import type { JoinApprovalContext } from './lib/atproto/invite';
+  import type { ActiveRepositoryStatus } from './lib/repository/activeRepository';
   import { scanQueue } from './lib/scanQueue';
   import { toasts } from './lib/toast';
   import type { ScanMode } from './lib/types';
@@ -21,6 +34,64 @@
   let pickingShopping = false;
   let manualAdd: { open: boolean; name: string } = { open: false, name: '' };
   let manualKey = 0;
+
+  let launchAuthHandle: LaunchAuthHandle | null = null;
+  let authState: LaunchAuthState = {
+    phase: 'local-only',
+    source: null,
+    session: null,
+    error: null,
+    did: null
+  };
+  let authService: AuthSessionService | null = null;
+  let spaceService: SpaceService | null = null;
+  let syncStatus: ActiveRepositoryStatus = activeRepository.getStatus();
+
+  const syncService = activeRepository.createSyncService();
+  const seedService = activeRepository.seedService;
+  const leaveService = activeRepository.createLeaveService();
+
+  $: sessionProfile = authState.phase === 'signed-in' ? authState.session : null;
+  $: spaceAgent =
+    sessionProfile && sessionProfile.hasPantryScope && authService
+      ? {
+          did: sessionProfile.did,
+          fetchHandler: (path: `/${string}`, init: RequestInit) => authService!.fetch(path, init)
+        }
+      : null;
+  $: sharedSpaceUri = syncStatus.mode === 'shared' ? syncStatus.spaceUri : null;
+  $: sharedSeedService = syncStatus.mode === 'shared' ? seedService : null;
+  $: sharedLeaveService = syncStatus.mode === 'shared' ? leaveService : null;
+
+  onMount(() => {
+    const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
+    launchAuthHandle = handle;
+    const unsubscribeAuth = handle.subscribe((state) => {
+      authState = state;
+      void activeRepository.applyLaunchAuthState(state);
+    });
+    const unsubscribeStatus = activeRepository.status.subscribe((status) => {
+      syncStatus = status;
+    });
+    return () => {
+      unsubscribeAuth();
+      unsubscribeStatus();
+    };
+  });
+
+  function ensureSettingsServices(): void {
+    if (!authService) {
+      const handle = launchAuthHandle ?? getAppLaunchAuth() ?? startAppLaunchAuth();
+      launchAuthHandle = handle;
+      authService = handle.getService();
+    }
+    if (!spaceService) spaceService = createSpaceService();
+  }
+
+  function openSettings() {
+    ensureSettingsServices();
+    settingsOpen = true;
+  }
 
   function startScan(mode: ScanMode) {
     selectedItemId = null;
@@ -44,9 +115,75 @@
     manualAdd = { open: true, name };
   }
 
-  function loadDemo() {
-    pantry.loadDemo();
-    toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime from Settings.' }, 3500);
+  async function loadDemo() {
+    try {
+      await activePantry.loadDemo();
+      toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime from Settings.' }, 3500);
+    } catch {
+      toasts.push({
+        text: 'Could not load sample pantry',
+        detail: 'Sample data is only available in local-only mode right now.'
+      });
+    }
+  }
+
+  async function handleConnectSync() {
+    if (syncStatus.mode === 'shared') {
+      await activeRepository.refresh();
+      return;
+    }
+    ensureSettingsServices();
+    const service = authService;
+    if (!service) throw new Error('Household sync is not ready on this device yet.');
+    const result = await service.initialize();
+    if (result.status === 'signed-in') {
+      await activeRepository.setSession({
+        did: result.session.did,
+        hasPantryScope: result.session.hasPantryScope
+      });
+      if (!result.session.hasPantryScope) {
+        throw new Error('Sign-in did not include the Pantry household Space permission.');
+      }
+      return;
+    }
+    throw new Error(
+      'Sign in from Join a household Space with an invite, or finish setting up your household Space first.'
+    );
+  }
+
+  async function handleSpaceCreated(space: CreatedSpace) {
+    const accountDid = sessionProfile?.did ?? space.authority;
+    const ok = await activeRepository.connectHousehold({
+      accountDid,
+      spaceUri: space.uri
+    });
+    if (!ok) {
+      throw new Error(
+        activeRepository.getStatus().error ?? 'Could not activate the household Space.'
+      );
+    }
+  }
+
+  async function handleJoinApproved(context: JoinApprovalContext) {
+    const ok = await activeRepository.connectHousehold({
+      accountDid: context.did,
+      spaceUri: context.invite.spaceUri
+    });
+    if (!ok) {
+      throw new Error(
+        activeRepository.getStatus().error ?? 'Could not activate the household Space.'
+      );
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await activeRepository.signOut(async () => {
+        if (authService) await authService.signOut();
+      });
+    } finally {
+      clearSavedAuthDid();
+    }
   }
 
   function handleManualSaved(text: string, detail: string | undefined, undoMovementId: string | undefined) {
@@ -86,12 +223,18 @@
     </div>
 
     <div class="side-bottom">
-      <button type="button" class="side-settings" on:click={() => (settingsOpen = true)}>
+      <button type="button" class="side-settings" on:click={openSettings}>
         <Icon name="settings" size={19} /><span>Settings & backup</span>
       </button>
       <div class="local-card">
         <span class="status-dot-green"></span>
-        <p><strong>Saved on this device</strong><br />Works offline · No account</p>
+        {#if syncStatus.mode === 'shared'}
+          <p><strong>Household sync on</strong><br />Saved offline · Shared Space</p>
+        {:else if syncStatus.mode === 'signed-out'}
+          <p><strong>Local-only fallback</strong><br />Works offline · Sign in to sync</p>
+        {:else}
+          <p><strong>Saved on this device</strong><br />Works offline · No account</p>
+        {/if}
       </div>
     </div>
   </aside>
@@ -102,7 +245,7 @@
         onStartScan={startScan}
         onManualAdd={openManual}
         onOpenItem={(id) => (selectedItemId = id)}
-        onOpenSettings={() => (settingsOpen = true)}
+        onOpenSettings={openSettings}
         onLoadDemo={loadDemo}
         bind:pickMode={pickingShopping}
       />
@@ -183,6 +326,20 @@
       view = 'insights';
       window.scrollTo({ top: 0 });
     }}
+    {syncService}
+    onConnectSync={handleConnectSync}
+    {spaceService}
+    {spaceAgent}
+    spaceUri={sharedSpaceUri}
+    {authService}
+    onSpaceCreated={handleSpaceCreated}
+    onJoinApproved={handleJoinApproved}
+    onMembersChanged={async () => {
+      await activeRepository.refresh();
+    }}
+    seedService={sharedSeedService}
+    leaveService={sharedLeaveService}
+    onSignOut={handleSignOut}
   />
 {/if}
 

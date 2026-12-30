@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { pantry, sanitizeData } from '../lib/store';
+  import { activePantry, pantry, sanitizeData } from '../lib/store';
   import { scanQueue } from '../lib/scanQueue';
-  import { shoppingList } from '../lib/shoppingList';
+  import { activeShoppingList } from '../lib/shoppingList';
   import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
   import { toasts } from '../lib/toast';
   import Icon from './Icon.svelte';
@@ -57,7 +57,7 @@
   let confirmClear = false;
 
   function exportData() {
-    const snapshot = JSON.parse(JSON.stringify($pantry));
+    const snapshot = JSON.parse(JSON.stringify($activePantry));
     snapshot.exportedAt = new Date().toISOString();
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -77,7 +77,7 @@
     try {
       const parsed = sanitizeData(JSON.parse(await file.text()));
       if (!parsed) throw new Error('Invalid pantry file');
-      pantry.replaceData(parsed);
+      await activePantry.importData(parsed);
       toasts.push({ text: `Imported ${parsed.items.length} pantry items` }, 3000);
       onClose();
     } catch {
@@ -87,18 +87,26 @@
     }
   }
 
-  function loadDemo() {
-    pantry.loadDemo();
-    toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime in Settings.' });
-    onClose();
+  async function loadDemo() {
+    try {
+      await activePantry.loadDemo();
+      toasts.push({ text: 'Sample pantry loaded', detail: 'Clear it anytime in Settings.' });
+      onClose();
+    } catch {
+      toasts.push({ text: 'Could not load sample pantry' }, 2600);
+    }
   }
 
-  function clearAll() {
-    pantry.replaceData({ version: 1, items: [], movements: [] });
-    scanQueue.clear();
-    shoppingList.clear();
-    toasts.push({ text: 'Pantry, scan queue, and shopping list cleared' });
-    onClose();
+  async function clearAll() {
+    try {
+      await activePantry.replaceData({ version: 1, items: [], movements: [] });
+      scanQueue.clear();
+      await activeShoppingList.clear();
+      toasts.push({ text: 'Pantry, scan queue, and shopping list cleared' });
+      onClose();
+    } catch {
+      toasts.push({ text: 'Could not clear pantry data' }, 2600);
+    }
   }
 </script>
 
@@ -184,8 +192,8 @@
 
   <h3 class="spaced">Try or reset</h3>
   <div class="button-stack">
-    {#if $pantry.items.length === 0}
-      <button type="button" class="setting-action" on:click={loadDemo}>
+    {#if $activePantry.items.length === 0}
+      <button type="button" class="setting-action" on:click={() => void loadDemo()}>
         <Icon name="sparkles" size={20} />
         <span><strong>Load sample pantry</strong><small>Explore the app with realistic example data</small></span>
         <Icon name="chevron-right" size={18} />
@@ -197,10 +205,10 @@
         <span>This cannot be undone unless you have a backup.</span>
         <div>
           <button type="button" class="secondary-btn small" on:click={() => (confirmClear = false)}>Cancel</button>
-          <button type="button" class="danger-btn small" on:click={clearAll}>Clear everything</button>
+          <button type="button" class="danger-btn small" on:click={() => void clearAll()}>Clear everything</button>
         </div>
       </div>
-    {:else if $pantry.items.length > 0 || $scanQueue.items.length > 0}
+    {:else if $activePantry.items.length > 0 || $scanQueue.items.length > 0}
       <button type="button" class="setting-action danger-action" on:click={() => (confirmClear = true)}>
         <Icon name="trash" size={20} />
         <span><strong>Clear {DATA_PROFILE === 'dev' ? 'development' : 'personal'} pantry data</strong><small>Clears stock, history, and pending scans on this origin</small></span>

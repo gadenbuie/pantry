@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pantry } from '../lib/store';
+  import { activePantry } from '../lib/store';
   import { stockStatus, statusLabel } from '../lib/pantry';
   import type { PantryItem, ProductInfo, ScanMode } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -25,10 +25,11 @@
   let lowThreshold = 0;
   let manualBarcode = barcode;
   let nameError = '';
+  let saveError = '';
   let shelfRemaining = 0;
   let lastProduct: ProductInfo | null = null;
 
-  $: item = itemId ? $pantry.items.find((entry) => entry.id === itemId) : undefined;
+  $: item = itemId ? $activePantry.items.find((entry) => entry.id === itemId) : undefined;
   $: status = item ? stockStatus(item) : 'ok';
   $: maxUse = item?.quantity ?? 0;
   $: if (barcode && !manualBarcode) manualBarcode = barcode;
@@ -60,7 +61,7 @@
     count = Math.max(1, Math.min(upper, Math.round(value || 1)));
   }
 
-  function saveKnown(overrideMode?: ScanMode) {
+  async function saveKnown(overrideMode?: ScanMode) {
     if (!item) return;
     const mode = overrideMode ?? localMode;
     if (mode === 'check') {
@@ -69,65 +70,80 @@
     }
     const delta = mode === 'add' ? count : -Math.min(count, item.quantity);
     if (delta === 0) return;
-    const movement = pantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
-    if (!movement) return;
-    const verb = delta > 0 ? `Added ${delta}` : `Used ${Math.abs(delta)}`;
-    onSaved(
-      `${verb} · ${item.name}`,
-      `${item.quantity} → ${movement.quantityAfter} in pantry`,
-      movement.id
-    );
+    saveError = '';
+    try {
+      const movement = await activePantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
+      if (!movement) return;
+      const verb = delta > 0 ? `Added ${delta}` : `Used ${Math.abs(delta)}`;
+      onSaved(
+        `${verb} · ${item.name}`,
+        `${item.quantity} → ${movement.quantityAfter} in pantry`,
+        movement.id
+      );
+    } catch {
+      saveError = 'Could not save that change. Please try again.';
+    }
   }
 
-  function saveNew() {
+  async function saveNew() {
     if (!name.trim()) {
       nameError = 'Add a name so you can find it later.';
       document.getElementById('confirm-item-name')?.focus();
       return;
     }
+    saveError = '';
     const untrackedUse = localMode === 'use' && !isManual;
     const remaining = Math.min(999, Math.max(0, Math.round(Number(shelfRemaining) || 0)));
     const initialQuantity = untrackedUse ? remaining + 1 : Math.max(1, count || 1);
-    const created = pantry.createItem(
-      {
-        name,
-        brand,
-        size,
-        image: product?.image ?? '',
-        barcode: manualBarcode || barcode,
-        lowThreshold
-      },
-      initialQuantity,
-      isManual ? 'manual' : 'scan'
-    );
-    if (untrackedUse) {
-      const used = pantry.adjustItem(created.item.id, -1, 'scan');
-      if (used) {
-        onSaved(
-          `Used 1 · ${created.item.name}`,
-          used.quantityAfter === 0 ? 'Saved to pantry · now out of stock' : `Saved to pantry · ${used.quantityAfter} left`,
-          used.id
-        );
-        return;
+    try {
+      const created = await activePantry.createItem(
+        {
+          name,
+          brand,
+          size,
+          image: product?.image ?? '',
+          barcode: manualBarcode || barcode,
+          lowThreshold
+        },
+        initialQuantity,
+        isManual ? 'manual' : 'scan'
+      );
+      if (untrackedUse) {
+        const used = await activePantry.adjustItem(created.item.id, -1, 'scan');
+        if (used) {
+          onSaved(
+            `Used 1 · ${created.item.name}`,
+            used.quantityAfter === 0 ? 'Saved to pantry · now out of stock' : `Saved to pantry · ${used.quantityAfter} left`,
+            used.id
+          );
+          return;
+        }
       }
+      onSaved(
+        `Added ${initialQuantity} · ${created.item.name}`,
+        created.item.quantity === 1 ? '1 in pantry' : `${created.item.quantity} in pantry`,
+        created.movement?.id
+      );
+    } catch {
+      saveError = 'Could not save this item. Please try again.';
     }
-    onSaved(
-      `Added ${initialQuantity} · ${created.item.name}`,
-      created.item.quantity === 1 ? '1 in pantry' : `${created.item.quantity} in pantry`,
-      created.movement?.id
-    );
   }
 
-  function quickCheck(delta: number) {
+  async function quickCheck(delta: number) {
     if (!item) return;
     if (item.quantity === 0 && delta < 0) return;
-    const movement = pantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
-    if (movement) {
-      onSaved(
-        `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
-        `${movement.quantityAfter} now in pantry`,
-        movement.id
-      );
+    saveError = '';
+    try {
+      const movement = await activePantry.adjustItem(item.id, delta, isManual ? 'manual' : 'scan');
+      if (movement) {
+        onSaved(
+          `${delta > 0 ? 'Added' : 'Used'} 1 · ${item.name}`,
+          `${movement.quantityAfter} now in pantry`,
+          movement.id
+        );
+      }
+    } catch {
+      saveError = 'Could not save that change. Please try again.';
     }
   }
 </script>
@@ -151,6 +167,10 @@
       </div>
     </div>
 
+    {#if saveError}
+      <p class="save-error" role="alert">{saveError}</p>
+    {/if}
+
     {#if localMode !== 'check'}
       <div class="mode-switch" aria-label="Adjustment type">
         <button type="button" class:active={localMode === 'add'} on:click={() => setMode('add')}>
@@ -162,10 +182,10 @@
       </div>
     {:else}
       <div class="check-actions">
-        <button type="button" class="secondary-btn" disabled={item.quantity === 0} on:click={() => quickCheck(-1)}>
+        <button type="button" class="secondary-btn" disabled={item.quantity === 0} on:click={() => void quickCheck(-1)}>
           <Icon name="minus" size={18} /> Use 1
         </button>
-        <button type="button" class="secondary-btn" on:click={() => quickCheck(1)}>
+        <button type="button" class="secondary-btn" on:click={() => void quickCheck(1)}>
           <Icon name="plus" size={18} /> Add 1
         </button>
       </div>
@@ -220,7 +240,7 @@
             {/if}
           </div>
         </div>
-        <button type="button" class="primary-btn full confirm-btn {localMode === 'use' ? 'use-btn' : ''}" on:click={() => saveKnown()}>
+        <button type="button" class="primary-btn full confirm-btn {localMode === 'use' ? 'use-btn' : ''}" on:click={() => void saveKnown()}>
           <Icon name={localMode === 'add' ? 'plus' : 'check'} size={20} />
           {localMode === 'add' ? `Add ${count} to pantry` : `Use ${count}`}
         </button>
@@ -242,6 +262,10 @@
         {/if}
       </div>
     </div>
+
+    {#if saveError}
+      <p class="save-error" role="alert">{saveError}</p>
+    {/if}
 
     {#if !isManual}
       <div class="mode-switch" aria-label="Adjustment type">
@@ -306,7 +330,7 @@
           </div>
         </div>
       </div>
-      <button type="button" class="primary-btn full confirm-btn use-btn" on:click={() => saveNew()}>
+      <button type="button" class="primary-btn full confirm-btn use-btn" on:click={() => void saveNew()}>
         <Icon name="check" size={20} /> Use 1 &amp; save to pantry
       </button>
     {:else}
@@ -320,7 +344,7 @@
           </div>
         </div>
       </div>
-      <button type="button" class="primary-btn full confirm-btn" on:click={() => saveNew()}>
+      <button type="button" class="primary-btn full confirm-btn" on:click={() => void saveNew()}>
         <Icon name="plus" size={20} /> Add {Math.max(1, count || 1)} to pantry
       </button>
     {/if}
@@ -489,6 +513,7 @@
   .field input:focus { outline: 2px solid var(--green); background: #fff; }
   .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .error-text { color: var(--danger); font-size: 0.8rem; }
+  .save-error { margin: 0 0 14px; padding: 10px 12px; border-radius: 12px; background: #fff2ef; color: var(--danger); font-size: 0.86rem; font-weight: 650; line-height: 1.4; }
   .threshold-field { margin-top: 2px; }
   .threshold-control { display: flex; align-items: center; justify-content: space-between; background: #eef4f8; border: 0; border-radius: 13px; padding: 6px 8px 6px 13px; }
   .muted-note { font-size: 0.82rem; color: var(--muted); }
