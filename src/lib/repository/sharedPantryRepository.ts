@@ -1,5 +1,6 @@
 import { derived, writable } from 'svelte/store';
 import {
+  MAX_BATCH_ID_LENGTH,
   MAX_LOW_THRESHOLD,
   itemMetadataToWire,
   movementToWire,
@@ -10,13 +11,21 @@ import {
   type WireRecord
 } from '../atproto/records.ts';
 import { isValidBarcode, normalizeBarcode } from '../pantry.ts';
-import { barcodeItemKey, createManualItemKey, isItemKey, type ItemKey } from '../shared/keys.ts';
+import { foldAllMovements } from '../shared/fold.ts';
+import {
+  barcodeItemKey,
+  createManualItemKey,
+  isItemKey,
+  isManualItemKey,
+  type ItemKey
+} from '../shared/keys.ts';
 import { mergeAllItemMetadata, selectLatestMetadata } from '../shared/metadata.ts';
 import { mergeShoppingPicks } from '../shared/picks.ts';
 import {
   PANTRY_RECORD_COLLECTIONS,
   type ItemMetadata,
   type ItemMetadataRecord,
+  type MergedItemMetadata,
   type PantryCollection,
   type ShoppingPick,
   type ShoppingPickRecord,
@@ -31,10 +40,11 @@ import {
 import { cacheKey, cachePrefix, type SyncScope } from '../sync/namespaces.ts';
 import type { KeyValueStore } from '../sync/keyValueStore.ts';
 import { Outbox, type OutboxEntry, type OutboxRecord } from '../sync/outbox.ts';
-import type { Movement, MovementSource, PantryData, PantryItem } from '../types.ts';
+import type { Movement, MovementSource, PantryData, PantryItem, QueuedScan } from '../types.ts';
 import {
   fail,
   ok,
+  type ApplyScanQueueResult,
   type PantryCreateInput,
   type PantryCreateResult,
   type PantryItemPatch,
@@ -136,7 +146,10 @@ export type SharedPantryReadRepository = Pick<PantryRepository, 'load' | 'findBy
  * the folded view updates optimistically; transport flush is a separate layer.
  */
 export type SharedPantryRepository = SharedPantryReadRepository &
-  Pick<PantryRepository, 'adjustItem' | 'createItem' | 'updateItem' | 'deleteItem' | 'undoMovement'> & {
+  Pick<
+    PantryRepository,
+    'adjustItem' | 'applyScanQueue' | 'createItem' | 'updateItem' | 'deleteItem' | 'undoMovement'
+  > & {
     setShoppingPick(id: string, selected: boolean): Promise<RepositoryResult<string[]>>;
     toggleShoppingPick(id: string): Promise<RepositoryResult<string[]>>;
     clearShoppingPicks(): Promise<RepositoryResult<string[]>>;
@@ -156,6 +169,29 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** Match the wire mapper's text sanitization so batch detection compares canonical ids. */
+function cleanText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim();
+}
+
+function cleanImageUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  if (!/^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/.test(trimmed)) return '';
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
 }
 
 function validBarcodeOf(value: string | undefined): string | undefined {
@@ -376,6 +412,29 @@ export function createSharedPantryRepository(
 
     const view = await refreshCoreStrict();
     return { entries, view };
+  }
+
+  /**
+   * True when this account already committed (or durably enqueued) a movement
+   * for the batch. Checking both the cache and outbox makes a retry after a
+   * crash between commit and queue clear a no-op while the batch is still local.
+   */
+  async function batchAlreadyCommitted(records: SharedRecords, batchId: string): Promise<boolean> {
+    if (
+      records.movements.some(
+        (record) => record.authorDid === scope.accountDid && record.batchId === batchId
+      )
+    ) {
+      return true;
+    }
+    const entries = await outbox.list(scope);
+    return entries.some((entry) => {
+      if (entry.operation !== 'put' || entry.collection !== PANTRY_RECORD_COLLECTIONS.movement) {
+        return false;
+      }
+      const record = entry.record as { batchId?: unknown };
+      return record.batchId === batchId;
+    });
   }
 
   function pickOps(
@@ -686,6 +745,174 @@ export function createSharedPantryRepository(
           return fail<boolean>(
             'storage',
             `Could not undo shared movement: ${errorMessage(error)}`,
+            error
+          );
+        }
+      });
+    },
+
+    applyScanQueue(
+      queueItems: QueuedScan[],
+      batchId: string
+    ): Promise<RepositoryResult<ApplyScanQueueResult>> {
+      return serialize(async () => {
+        try {
+          const canonicalBatchId = cleanText(batchId, MAX_BATCH_ID_LENGTH);
+          if (!canonicalBatchId) {
+            return fail<ApplyScanQueueResult>('invalid-input', 'Batch id is required');
+          }
+          const emptyResult = (): ApplyScanQueueResult => ({
+            applied: false,
+            unitsAdded: 0,
+            createdItems: 0,
+            updatedItems: 0
+          });
+          const pending = Array.isArray(queueItems)
+            ? queueItems.filter((entry) => entry && entry.count > 0)
+            : [];
+          if (!pending.length) return ok(emptyResult());
+
+          const records = await readRecordsStrict();
+          if (await batchAlreadyCommitted(records, canonicalBatchId)) {
+            return ok(emptyResult());
+          }
+
+          const merged = mergeAllItemMetadata(records.metadata);
+          const folds = foldAllMovements(records.movements);
+          const now = Math.max(0, Math.round(clock()));
+
+          type BatchItem = {
+            itemKey: ItemKey;
+            entry: QueuedScan;
+            existing?: MergedItemMetadata;
+            barcode?: string;
+            count: number;
+            order: number;
+          };
+          const work = new Map<ItemKey, BatchItem>();
+          let manualNonce = 0;
+
+          for (let index = 0; index < pending.length; index++) {
+            const entry = pending[index]!;
+            const count = clampInt(entry.count, 1, 1, 9999);
+            const barcode = validBarcodeOf(entry.barcode);
+            let itemKey: ItemKey | null;
+            let existing: MergedItemMetadata | undefined;
+            if (barcode) {
+              itemKey = barcodeItemKey(barcode);
+              if (!itemKey) continue;
+              existing = merged.get(itemKey);
+            } else if (isManualItemKey(entry.key)) {
+              itemKey = entry.key;
+              existing = merged.get(itemKey);
+            } else {
+              do {
+                const seed = now + manualNonce;
+                manualNonce += 1;
+                itemKey = options.random
+                  ? createManualItemKey(seed, options.random(10))
+                  : createManualItemKey(seed);
+              } while (merged.has(itemKey) || work.has(itemKey));
+            }
+
+            const current = work.get(itemKey);
+            if (current) {
+              current.count = Math.min(9999, current.count + count);
+              current.entry = entry;
+            } else {
+              work.set(itemKey, {
+                itemKey,
+                entry,
+                ...(existing ? { existing } : {}),
+                ...(barcode ? { barcode } : {}),
+                count,
+                order: index
+              });
+            }
+          }
+
+          const ops: PendingOp[] = [];
+          const result = emptyResult();
+          for (const item of work.values()) {
+            const entry = item.entry;
+            const timestamp = now + item.order;
+            const latest = latestMetadataFor(records, item.itemKey);
+            const updatedAt = nextTimestamp(
+              latest?.updatedAt ?? item.existing?.updatedAt ?? 0,
+              now
+            );
+            const name = cleanText(entry.name, 160);
+            const brand = cleanText(entry.brand, 100);
+            const size = cleanText(entry.size, 80);
+            const image = cleanImageUrl(entry.image);
+            const metadata: ItemMetadata = item.existing
+              ? {
+                  itemKey: item.existing.itemKey,
+                  name: name || item.existing.name,
+                  brand,
+                  size,
+                  image: image || item.existing.image,
+                  ...((item.barcode ?? item.existing.barcode) !== undefined
+                    ? { barcode: item.barcode ?? item.existing.barcode }
+                    : {}),
+                  lowThreshold: clampInt(
+                    entry.lowThreshold,
+                    item.existing.lowThreshold,
+                    0,
+                    MAX_LOW_THRESHOLD
+                  ),
+                  nameEdited: Boolean(entry.nameEdited),
+                  updatedAt
+                }
+              : {
+                  itemKey: item.itemKey,
+                  name: name || 'Unnamed item',
+                  brand,
+                  size,
+                  image,
+                  ...(item.barcode !== undefined ? { barcode: item.barcode } : {}),
+                  lowThreshold: clampInt(entry.lowThreshold, 0, 0, MAX_LOW_THRESHOLD),
+                  nameEdited: Boolean(entry.nameEdited),
+                  updatedAt
+                };
+            const wireItem = itemMetadataToWire(metadata);
+            const movement: StockMovement = {
+              itemKey: metadata.itemKey,
+              itemName: wireItem.name || metadata.name,
+              delta: item.count,
+              timestamp,
+              source: 'scan',
+              batchId: canonicalBatchId
+            };
+            ops.push(
+              {
+                collection: PANTRY_RECORD_COLLECTIONS.item,
+                recordKey: metadata.itemKey,
+                record: wireItem
+              },
+              {
+                collection: PANTRY_RECORD_COLLECTIONS.movement,
+                record: movementToWire(movement)
+              }
+            );
+            if (item.existing) {
+              const currentQuantity = folds.get(item.itemKey)?.quantity ?? 0;
+              result.unitsAdded +=
+                Math.min(9999, currentQuantity + item.count) - currentQuantity;
+              result.updatedItems += 1;
+            } else {
+              result.unitsAdded += item.count;
+              result.createdItems += 1;
+            }
+          }
+
+          await commitOps(ops);
+          result.applied = true;
+          return ok(result);
+        } catch (error) {
+          return fail<ApplyScanQueueResult>(
+            'storage',
+            `Could not commit shared pantry batch: ${errorMessage(error)}`,
             error
           );
         }
