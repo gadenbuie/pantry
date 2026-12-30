@@ -714,6 +714,29 @@ export function stripInviteParamFromUrl(
   return url.toString();
 }
 
+const INVITE_ATTEMPT_PATTERN = /[?&#](?:pantry-invite|invite)(?:=|&|$)/i;
+
+/**
+ * Whether the join flow may restore a pending invite token from session
+ * storage. An explicit invite href (valid or invalid) or any invite attempt in
+ * the page URL always wins over a stale pending token so an invalid link never
+ * silently opens an earlier household; OAuth-return/app URLs with no invite
+ * parameter still recall the pending invite.
+ */
+export function shouldRecallPendingInvite(
+  input: {
+    inviteHref?: string | null;
+    locationHref?: string | null;
+    baseUrl?: string;
+  } = {}
+): boolean {
+  if (typeof input.inviteHref === 'string') return false;
+  const href = typeof input.locationHref === 'string' ? input.locationHref.trim() : '';
+  if (!href) return true;
+  if (parseInviteLocation(href, input.baseUrl ? { baseUrl: input.baseUrl } : {})) return false;
+  return !INVITE_ATTEMPT_PATTERN.test(href);
+}
+
 export const PENDING_INVITE_SESSION_KEY = 'pantry-pending-invite';
 
 /** Shareable DID message the joining member copies or sends to the authority. */

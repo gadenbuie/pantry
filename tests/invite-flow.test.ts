@@ -25,6 +25,7 @@ import {
   normalizeMemberDid,
   parseInviteLink,
   parseInviteLocation,
+  shouldRecallPendingInvite,
   stripInviteParamFromUrl
 } from '../src/lib/atproto/invite.ts';
 import { AuthError } from '../src/lib/atproto/oauth.ts';
@@ -570,6 +571,55 @@ test('describeJoinApprovalStatus covers pending, approved, rejected, expired, an
   assert.equal(revoked.tone, 'error');
   assert.equal(revoked.canRefresh, true);
   assert.match(revoked.detail, /local pantry/i);
+});
+
+test('stale pending invite does not override an explicitly invalid invite link', () => {
+  const link = createInviteLink(SPACE_URI)!;
+  const token = new URL(link).searchParams.get(INVITE_QUERY_PARAM)!;
+
+  assert.equal(shouldRecallPendingInvite({ locationHref: link }), false);
+  assert.equal(
+    shouldRecallPendingInvite({ locationHref: `?${INVITE_QUERY_PARAM}=bad` }),
+    false,
+    'invalid relative invite query blocks recall'
+  );
+  assert.equal(
+    shouldRecallPendingInvite({
+      locationHref: `https://pantry.grrrck.xyz/?${INVITE_QUERY_PARAM}=${token.slice(0, -3)}`
+    }),
+    false,
+    'truncated invite token blocks recall despite stale session token'
+  );
+  assert.equal(
+    shouldRecallPendingInvite({ inviteHref: 'not a link', locationHref: APP_URL }),
+    false,
+    'explicit invalid inviteHref prop blocks recall even on clean app URL'
+  );
+  assert.equal(shouldRecallPendingInvite({ inviteHref: link, locationHref: APP_URL }), false);
+  assert.equal(
+    shouldRecallPendingInvite({ locationHref: APP_URL }),
+    true,
+    'OAuth return/app URL without invite param still recalls pending invite'
+  );
+  assert.equal(
+    shouldRecallPendingInvite({ locationHref: 'https://pantry.grrrck.xyz/#access_token=x' }),
+    true
+  );
+  assert.equal(
+    shouldRecallPendingInvite({ locationHref: 'https://pantry.grrrck.xyz/?view=settings' }),
+    true
+  );
+  assert.equal(shouldRecallPendingInvite(), true);
+
+  const source = readFileSync(
+    new URL('../src/components/JoinSpaceFlow.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    source,
+    /!invite &&\s*shouldRecallPendingInvite\(\{\s*inviteHref,\s*locationHref: initialHref/,
+    'onMount only recalls the pending invite when no explicit invite attempt was supplied'
+  );
 });
 
 test('JoinSpaceFlow parses invites, signs in via AuthSessionService, and shows DID/approval states', () => {

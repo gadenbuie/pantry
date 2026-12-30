@@ -12,6 +12,7 @@
     formatJoinShareBackText,
     isJoinApprovalResult,
     parseInviteLocation,
+    shouldRecallPendingInvite,
     type JoinApprovalCheck,
     type JoinApprovalContext,
     type JoinApprovalResult,
@@ -172,7 +173,16 @@
       manualEntry = true;
     }
     lastInviteHref = inviteHref;
-    if (!invite) recallPendingInvite();
+    if (
+      !invite &&
+      shouldRecallPendingInvite({
+        inviteHref,
+        locationHref: initialHref,
+        baseUrl: baseUrl ?? undefined
+      })
+    ) {
+      recallPendingInvite();
+    }
     lastAuthService = authService;
     void initAuth();
 
