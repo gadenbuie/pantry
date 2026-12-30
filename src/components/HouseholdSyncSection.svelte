@@ -16,10 +16,11 @@
   import type { SeedSource } from '../lib/sync/seed';
   import type { SeedChoiceRole, SeedChoiceService } from '../lib/sync/seedChoice';
   import { countSeedSource } from '../lib/sync/seedChoice';
-  import type {
-    CreatedSpace,
-    SpaceAgentLike,
-    SpaceService
+  import {
+    parseSpaceUri,
+    type CreatedSpace,
+    type SpaceAgentLike,
+    type SpaceService
   } from '../lib/atproto/space';
   import type { AuthSessionService } from '../lib/atproto/oauth.ts';
   import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
@@ -72,6 +73,8 @@
   export let seedLocalItems: SeedSource = [];
   export let seedOnline: boolean | null = null;
   export let seedOperationId: string | null = null;
+  /** Open state for the seed/merge choice; bindable so Settings can reopen it. */
+  export let seedOpen = false;
   /**
    * Optional leave/sign-out exit wiring (backup/own-records export and new-Space
    * re-seed service, plus a sign-out connector or auth session). Without any
@@ -89,12 +92,19 @@
   let refreshing = false;
   let connecting = false;
   let connectError: string | null = null;
+  let mounted = false;
   let destroyed = false;
+  let activeService: HouseholdSyncService | null = null;
+  let unsubscribeService: (() => void) | null = null;
   let seedRole: SeedChoiceRole | null = null;
   let seedOfferedKey: string | null = null;
   $: canSetupSpace = Boolean(spaceService && spaceAgent);
   $: canJoin = Boolean(authService || joinInviteHref);
   $: joinLabel = joinOpen ? 'Hide household join' : 'Join a household Space';
+  $: canSeed = Boolean(seedService);
+  $: seedLabel = seedOpen ? 'Hide seed/merge choice' : 'Seed/merge local items';
+  $: seedDialogRole = seedRole ?? inferSeedRole();
+  $: if (!seedOpen && seedRole !== null) seedRole = null;
   $: canLeave = Boolean(leaveService || authService || onSignOut);
   $: leaveLabel = leaveOpen ? 'Hide leave or sign out' : 'Leave or sign out';
   $: setupLabel = authorityOpen
@@ -121,15 +131,44 @@
     return error instanceof Error && error.message ? error.message : 'Something went wrong.';
   }
 
-  async function reload(): Promise<HouseholdSyncSnapshot | null> {
-    if (!service) return null;
+  function detachService(): void {
+    if (unsubscribeService) {
+      const unsubscribe = unsubscribeService;
+      unsubscribeService = null;
+      unsubscribe();
+    }
+    activeService = null;
+  }
+
+  function attachService(next: HouseholdSyncService | null): void {
+    if (next === activeService) return;
+    detachService();
+    if (destroyed) return;
+    if (!next) {
+      current = snapshot ? { ...snapshot } : { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
+      return;
+    }
+    activeService = next;
+    if (typeof next.subscribe === 'function') {
+      const unsubscribe = next.subscribe(() => {
+        if (!destroyed && activeService === next) void reload(next);
+      });
+      if (typeof unsubscribe === 'function') unsubscribeService = unsubscribe;
+    }
+    void reload(next);
+  }
+
+  async function reload(
+    target: HouseholdSyncService | null = service
+  ): Promise<HouseholdSyncSnapshot | null> {
+    if (!target) return null;
     try {
-      const next = await service.load();
+      const next = await target.load();
       const loaded = isHouseholdSyncSnapshot(next) ? next : null;
-      if (!destroyed && loaded) current = loaded;
+      if (!destroyed && activeService === target && loaded) current = loaded;
       return loaded;
     } catch (error) {
-      if (!destroyed) {
+      if (!destroyed && activeService === target) {
         current = { ...current, errorKind: current.errorKind ?? 'unknown', error: errorMessage(error) };
       }
       return null;
@@ -137,19 +176,18 @@
   }
 
   onMount(() => {
-    if (!service) {
-      if (snapshot) current = snapshot;
-      return;
-    }
-    const unsubscribe = service.subscribe?.(() => {
-      void reload();
-    });
-    void reload();
+    mounted = true;
+    attachService(service);
     return () => {
       destroyed = true;
-      if (typeof unsubscribe === 'function') unsubscribe();
+      mounted = false;
+      detachService();
     };
   });
+
+  $: if (mounted && !destroyed && service !== activeService) {
+    attachService(service);
+  }
 
   async function handleRefresh() {
     if (refreshing || !hasRefresh) return;
@@ -191,11 +229,26 @@
     }
   }
 
+  function inferSeedRole(): SeedChoiceRole {
+    if (!spaceAgent || !spaceUri) return 'authority';
+    try {
+      return parseSpaceUri(spaceUri).authority === spaceAgent.did ? 'authority' : 'member';
+    } catch {
+      return 'authority';
+    }
+  }
+
   function offerSeedChoice(role: SeedChoiceRole, key: string): void {
     if (countSeedSource(seedLocalItems).items <= 0) return;
     if (key && seedOfferedKey === key) return;
     if (key) seedOfferedKey = key;
     seedRole = role;
+    seedOpen = true;
+  }
+
+  function closeSeedChoice(): void {
+    seedOpen = false;
+    seedRole = null;
   }
 
   async function handleSpaceCreated(space: CreatedSpace): Promise<void> {
@@ -363,6 +416,26 @@
     {/if}
   </div>
 
+  <div class="seed-block">
+    <button
+      type="button"
+      class="secondary-btn full seed-btn"
+      on:click={() => (seedOpen = !seedOpen)}
+      disabled={!canSeed}
+      aria-expanded={canSeed ? seedOpen : undefined}
+      aria-controls={canSeed && seedOpen ? 'household-seed-choice' : undefined}
+      aria-describedby={canSeed ? undefined : 'household-seed-unavailable'}
+    >
+      <Icon name="archive" size={18} />
+      {seedLabel}
+    </button>
+    {#if !canSeed}
+      <p id="household-seed-unavailable" class="seed-note">
+        Seed/merge choice isn’t connected on this device yet. Local-only mode is unchanged.
+      </p>
+    {/if}
+  </div>
+
   <div class="leave-block">
     <button
       type="button"
@@ -411,17 +484,22 @@
         />
       </div>
     {/if}
-    {#if seedRole}
-      {#key `${seedRole}|${seedOfferedKey ?? ''}`}
-        <SeedChoiceDialog
-          role={seedRole}
-          localItems={seedLocalItems}
-          service={seedService}
-          online={seedOnline}
-          operationId={seedOperationId}
-          onClose={() => (seedRole = null)}
-        />
-      {/key}
+    {#if seedOpen}
+      <div
+        class="seed-flow"
+        id={canSeed && seedOpen ? 'household-seed-choice' : undefined}
+      >
+        {#key `${seedDialogRole}|${seedOfferedKey ?? ''}`}
+          <SeedChoiceDialog
+            role={seedDialogRole}
+            localItems={seedLocalItems}
+            service={seedService}
+            online={seedOnline}
+            operationId={seedOperationId}
+            onClose={closeSeedChoice}
+          />
+        {/key}
+      </div>
     {/if}
     {#if leaveOpen}
       <div id="household-leave-flow">
@@ -521,6 +599,9 @@
   .join-block { margin-top: 10px; }
   .join-btn { min-height: 48px; width: 100%; }
   .join-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
+  .seed-block { margin-top: 10px; }
+  .seed-btn { min-height: 48px; width: 100%; }
+  .seed-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }
   .leave-block { margin-top: 10px; }
   .leave-btn { min-height: 48px; width: 100%; }
   .leave-note { margin: 8px 2px 0; font-size: 0.78rem; line-height: 1.4; color: var(--muted); }

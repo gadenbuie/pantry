@@ -220,6 +220,39 @@ test('household sync UI keeps the refresh visible label accessible and shows sig
   assert.match(source, /view\.needsSignIn\s*\?\s*'Sign in again for household sync'/);
 });
 
+test('HouseholdSyncSection resubscribes and reloads when the service prop changes', () => {
+  const source = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /let activeService: HouseholdSyncService \| null = null;/);
+  assert.match(
+    source,
+    /function attachService\(next: HouseholdSyncService \| null\): void \{[\s\S]*?if \(next === activeService\) return;[\s\S]*?detachService\(\);[\s\S]*?activeService = next;[\s\S]*?next\.subscribe\(/,
+    'service changes detach the old subscription before subscribing to the new service'
+  );
+  assert.match(
+    source,
+    /next\.subscribe\(\(\) => \{\s*if \(!destroyed && activeService === next\) void reload\(next\);\s*\}\)/,
+    'subscription callbacks are scoped to the active service'
+  );
+  assert.match(
+    source,
+    /onMount\(\(\) => \{\s*mounted = true;\s*attachService\(service\);[\s\S]*?destroyed = true;[\s\S]*?detachService\(\);/,
+    'unmount cleans up the active service subscription'
+  );
+  assert.match(
+    source,
+    /\$: if \(mounted && !destroyed && service !== activeService\) \{\s*attachService\(service\);\s*\}/,
+    'a service prop change after mount resubscribes and reloads'
+  );
+  assert.match(
+    source,
+    /if \(!destroyed && activeService === target && loaded\) current = loaded;/,
+    'late results from a replaced service do not overwrite current state'
+  );
+});
+
 test('countPendingOutboxEntries counts sendable entries only', () => {
   const entries: EntryShape[] = [
     entry({ status: 'pending' }),
