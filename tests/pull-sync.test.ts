@@ -710,6 +710,96 @@ test('malformed listed records are skipped and reported without failing the pull
   assert.equal(view.data.items[0]!.quantity, 3, 'valid movement still folds');
 });
 
+test('malformed and pre-skipped listed records preserve cached records at those coordinates', async () => {
+  const store = new InMemoryKeyValueStore();
+  const movementKey = tid(1000);
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    OATS_KEY,
+    itemWire({ name: 'Cached Oats', updatedAt: 1000 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    RICE_KEY,
+    itemWire({ itemKey: RICE_KEY, name: 'Cached Rice', updatedAt: 1100 })
+  );
+  await putCached(
+    store,
+    prodAlice,
+    ALICE,
+    movementKey,
+    movementWire({ delta: 4, timestamp: 1000, source: 'scan' })
+  );
+
+  const transport = new FakePullTransport([active(ALICE)]);
+  transport.setCollection(
+    ALICE,
+    PANTRY_ITEM_NSID,
+    [
+      {
+        authorDid: ALICE,
+        collection: PANTRY_ITEM_NSID,
+        recordKey: OATS_KEY,
+        value: movementWire() as unknown as WireRecord
+      }
+    ],
+    [
+      {
+        authorDid: ALICE,
+        collection: PANTRY_ITEM_NSID,
+        recordKey: RICE_KEY,
+        reason: 'Record failed lexicon validation'
+      }
+    ]
+  );
+  transport.setCollection(ALICE, PANTRY_MOVEMENT_NSID, [
+    {
+      authorDid: ALICE,
+      collection: PANTRY_MOVEMENT_NSID,
+      recordKey: movementKey,
+      value: itemWire() as unknown as WireRecord
+    }
+  ]);
+
+  const repo = createSharedPantryRepository({ store, scope: prodAlice });
+  const summary = await pull(store, transport);
+
+  assert.equal(summary.status, 'ok');
+  assert.deepEqual(summary.failures, []);
+  assert.equal(summary.fetched, 0);
+  assert.equal(summary.upserted, 0);
+  assert.equal(summary.deleted, 0, 'skipped coordinates are present, not absent');
+  assert.equal(summary.skipped.length, 3);
+  assert.ok(summary.skipped.some((entry) => entry.recordKey === OATS_KEY));
+  assert.ok(summary.skipped.some((entry) => entry.recordKey === RICE_KEY));
+  assert.ok(summary.skipped.some((entry) => entry.recordKey === movementKey));
+
+  const keys = await cachedKeys(store, prodAlice);
+  assert.deepEqual(
+    keys.sort(),
+    [
+      cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY),
+      cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, RICE_KEY),
+      cachedRecordKey(prodAlice, ALICE, PANTRY_MOVEMENT_NSID, movementKey)
+    ].sort()
+  );
+  const cachedOats = parseCachedSpaceRecord(
+    JSON.parse(
+      (await store.get(cachedRecordKey(prodAlice, ALICE, PANTRY_ITEM_NSID, OATS_KEY)))!
+    )
+  );
+  assert.equal((cachedOats?.record as WireItemRecord).name, 'Cached Oats');
+
+  const view = await repo.loadView();
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.name, 'Cached Oats');
+  assert.equal(view.data.items.find((item) => item.id === OATS_KEY)?.quantity, 4);
+  assert.ok(view.data.items.some((item) => item.id === RICE_KEY));
+});
+
 test('own pending outbox writes are not overwritten, deleted, or duplicated by pull', async () => {
   const store = new InMemoryKeyValueStore();
   let now = 1_700_000_000_000;
