@@ -221,6 +221,47 @@ test('shared batch creates metadata and one batchId movements for new/existing/m
   );
 });
 
+test('restocking an existing item preserves typed-name protection and typed name', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = 15_000;
+  const repo = makeRepo(store, { now: () => now });
+  unwrap(await repo.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 1, 'scan'));
+  unwrap(await repo.updateItem(OATS_KEY, { name: 'My Oats' }));
+
+  now = 25_000;
+  const batchId = 'batch-typed-name-restock';
+  const result = unwrap(
+    await repo.applyScanQueue(
+      [
+        queued({
+          key: OATS_BARCODE,
+          barcode: OATS_BARCODE,
+          name: 'Oats (lookup)',
+          count: 2
+        })
+      ],
+      batchId
+    )
+  );
+  assert.deepEqual(result, { applied: true, unitsAdded: 2, createdItems: 0, updatedItems: 1 });
+
+  const view = await repo.loadView();
+  const oats = byId(view.data.items, OATS_KEY);
+  assert.equal(oats.name, 'My Oats', 'restock keeps the household typed name');
+  assert.equal(oats.quantity, 3);
+
+  const entries = putEntries(await outboxEntries(store, prodAlice, () => now));
+  const batchItem = entries.find(
+    (entry) =>
+      entry.collection === PANTRY_ITEM_NSID &&
+      (entry.record as WireItemRecord).itemKey === OATS_KEY &&
+      (entry.record as WireItemRecord).updatedAt === 25_000
+  );
+  assert.ok(batchItem, 'restock wrote updated metadata');
+  assert.equal((batchItem.record as WireItemRecord).name, 'My Oats');
+  assert.equal((batchItem.record as WireItemRecord).nameEdited, true);
+});
+
 test('repeated finalize of the same shared batch is a no-op in-session and after reload', async () => {
   const store = new InMemoryKeyValueStore();
   let now = 30_000;

@@ -647,7 +647,11 @@ export function createSharedPantryRepository(
       const metadata: ItemMetadata = item.existing
         ? {
             itemKey: item.existing.itemKey,
-            name: name || item.existing.name,
+            name: entry.nameEdited
+              ? name || item.existing.name
+              : item.existing.nameEdited
+                ? item.existing.name
+                : name || item.existing.name,
             brand,
             size,
             image: image || item.existing.image,
@@ -660,7 +664,7 @@ export function createSharedPantryRepository(
               0,
               MAX_LOW_THRESHOLD
             ),
-            nameEdited: Boolean(entry.nameEdited),
+            nameEdited: Boolean(entry.nameEdited) || Boolean(item.existing.nameEdited),
             updatedAt
           }
         : {
