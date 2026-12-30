@@ -112,12 +112,14 @@ function assertInterval(intervalMs: unknown): asserts intervalMs is number {
  * It pauses immediately and cancels the timer when hidden, offline, local-only,
  * or signed out, resuming with a cycle when eligibility returns.
  *
- * Each cycle flushes pending writes and then pulls remote changes. Concurrent
- * triggers share one in-flight cycle (single-flight), and the next timer is
- * armed only after the cycle settles. Phase failures are captured in the
- * cycle result and reported to `onError`; event and timer callbacks never
- * reject. There is no background sync, realtime socket, push registration, or
- * server component here.
+ * Each cycle flushes pending writes and then pulls remote changes, re-checking
+ * eligibility between phases so a pause mid-cycle skips the pull (`pull: null`).
+ * Concurrent triggers share one in-flight cycle (single-flight); if eligibility
+ * was paused and then returns while a cycle is still in flight, one follow-up
+ * cycle runs after it settles. The next timer is armed only after the cycle
+ * settles. Phase failures are captured in the cycle result and reported to
+ * `onError`; event and timer callbacks never reject. There is no background
+ * sync, realtime socket, push registration, or server component here.
  */
 export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
   const { environment, flush, pull, onError } = options;
@@ -130,6 +132,10 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
   let disposed = false;
   let timer: { handle: unknown } | null = null;
   let unsubscribers: Array<() => void> = [];
+  /** Set when eligibility is lost while a cycle is in flight. */
+  let cyclePaused = false;
+  /** Trigger waiting for the in-flight cycle to settle after a pause/resume. */
+  let queuedReason: TriggerReason | null = null;
   const flight: SingleFlight = createSingleFlight();
 
   function isEligible(): boolean {
@@ -185,34 +191,55 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
 
   function run(reason: TriggerReason): Promise<TriggerCycleResult | null> {
     if (disposed || !started || !isEligible()) return Promise.resolve(null);
-    return flight.run(async (): Promise<TriggerCycleResult | null> => {
+    if (flight.isActive && cyclePaused) queuedReason = reason;
+    const promise = flight.run(async (): Promise<TriggerCycleResult | null> => {
       if (disposed || !started || !isEligible()) return null;
       clearTimer();
+      cyclePaused = false;
       const result: TriggerCycleResult = {
         reason,
         flush: await runPhase('flush', flush),
-        pull: await runPhase('pull', pull)
+        pull: null
       };
+      if (!disposed && started && isEligible()) {
+        result.pull = await runPhase('pull', pull);
+      }
       if (!disposed && started && isEligible()) scheduleTimer();
       return result;
     });
+    void promise.then(() => {
+      if (disposed || !started || queuedReason === null) {
+        queuedReason = null;
+        return;
+      }
+      const nextReason = queuedReason;
+      queuedReason = null;
+      if (isEligible()) void run(nextReason);
+    });
+    return promise;
+  }
+
+  function pauseForIneligibility(): void {
+    if (flight.isActive) cyclePaused = true;
+    clearTimer();
   }
 
   function handleOnline(): void {
     if (disposed) return;
     if (isEligible()) void run('online');
-    else clearTimer();
+    else pauseForIneligibility();
   }
 
   function handleOffline(): void {
     if (disposed) return;
+    if (flight.isActive) cyclePaused = true;
     clearTimer();
   }
 
   function handleVisibilityChange(): void {
     if (disposed) return;
     if (isEligible()) void run('foreground');
-    else clearTimer();
+    else pauseForIneligibility();
   }
 
   return {
@@ -250,7 +277,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
       mode = nextMode;
       if (!started) return;
       if (!isEligible()) {
-        clearTimer();
+        pauseForIneligibility();
         return;
       }
       void run('mode');
@@ -264,6 +291,8 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
       if (disposed) return;
       disposed = true;
       started = false;
+      cyclePaused = false;
+      queuedReason = null;
       clearTimer();
       const subscriptions = unsubscribers;
       unsubscribers = [];

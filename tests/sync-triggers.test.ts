@@ -478,6 +478,124 @@ test('a deferred pull keeps subsequent triggers coalesced', async () => {
   assert.equal(env.timerCount, 1);
 });
 
+test('pausing mid-cycle during flush skips pull for signed-out, local-only, hidden, and offline', async () => {
+  for (const pause of ['signed-out', 'local-only', 'hidden', 'offline'] as const) {
+    const env = new FakeEnvironment();
+    const flushGate = deferred();
+    const calls: string[] = [];
+    const triggers = createSyncTriggers({
+      environment: env,
+      mode: 'shared',
+      intervalMs: 1000,
+      flush: async () => {
+        calls.push('flush');
+        await flushGate.promise;
+      },
+      pull: () => {
+        calls.push('pull');
+      }
+    });
+    triggers.start();
+    await settle();
+    assert.deepEqual(calls, ['flush']);
+    assert.equal(triggers.isRunning, true);
+
+    if (pause === 'hidden') env.hide();
+    else if (pause === 'offline') env.goOffline();
+    else triggers.setMode(pause);
+    assert.equal(triggers.isEligible, false);
+
+    flushGate.resolve();
+    const result = await triggers.refreshNow();
+    await settle();
+    assert.equal(result, null, `${pause}: refreshNow is paused`);
+    assert.deepEqual(calls, ['flush'], `${pause}: pull must not run after the pause`);
+    assert.equal(env.timerCount, 0, `${pause}: no timer while paused`);
+    assert.equal(triggers.isRunning, false);
+
+    // The in-flight launch cycle itself also resolves without a pull.
+    await env.advance(5000);
+    assert.deepEqual(calls, ['flush']);
+    triggers.dispose();
+  }
+});
+
+test('cycle paused during flush resolves with pull:null and does not arm a timer', async () => {
+  const env = new FakeEnvironment();
+  const flushGate = deferred();
+  let flushCalls = 0;
+  let pullCalls = 0;
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    flush: async () => {
+      flushCalls += 1;
+      await flushGate.promise;
+    },
+    pull: () => {
+      pullCalls += 1;
+    }
+  });
+  triggers.start();
+  await settle();
+  const cycle = triggers.refreshNow();
+  triggers.setMode('signed-out');
+  flushGate.resolve();
+  const result = await cycle;
+  await settle();
+  assert.equal(result?.flush?.ok, true);
+  assert.equal(result?.pull, null);
+  assert.equal(flushCalls, 1);
+  assert.equal(pullCalls, 0);
+  assert.equal(triggers.isRunning, false);
+  assert.equal(env.timerCount, 0);
+});
+
+test('foreground or setMode(shared) returning during a paused in-flight cycle runs a follow-up cycle', async () => {
+  for (const resume of ['foreground', 'mode'] as const) {
+    const env = new FakeEnvironment();
+    const pullGate = deferred();
+    let flushCalls = 0;
+    let pullCalls = 0;
+    const triggers = createSyncTriggers({
+      environment: env,
+      mode: 'shared',
+      intervalMs: 1000,
+      flush: () => {
+        flushCalls += 1;
+      },
+      pull: async () => {
+        pullCalls += 1;
+        if (pullCalls === 1) await pullGate.promise;
+      }
+    });
+    triggers.start();
+    await settle();
+    assert.equal(flushCalls, 1);
+    assert.equal(pullCalls, 1);
+
+    if (resume === 'foreground') {
+      env.hide();
+      env.show();
+    } else {
+      triggers.setMode('signed-out');
+      triggers.setMode('shared');
+    }
+    assert.equal(flushCalls, 1, 'overlapping trigger is coalesced into the in-flight cycle');
+
+    pullGate.resolve();
+    await settle();
+    await settle();
+    assert.equal(flushCalls, 2, `${resume}: follow-up cycle runs after the in-flight cycle`);
+    assert.equal(pullCalls, 2);
+    assert.equal(triggers.isRunning, false);
+    assert.equal(env.timerCount, 1);
+    assert.equal(env.nextDue(), env.now + 1000);
+    triggers.dispose();
+  }
+});
+
 test('flush errors are captured, still allow pull, and keep polling scheduled', async () => {
   const errors: Array<{ error: unknown; phase: string }> = [];
   const flushError = new Error('flush blew up');
