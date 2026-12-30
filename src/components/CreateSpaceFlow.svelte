@@ -51,6 +51,7 @@
   let acknowledged = false;
   let creating = false;
   let createError: string | null = null;
+  let spaceNoticeError: string | null = null;
 
   let members: SpaceMember[] = [];
   let membersLoading = false;
@@ -72,7 +73,10 @@
 
   $: if (spaceUri !== lastSpaceProp) {
     lastSpaceProp = spaceUri;
-    if (spaceUri && spaceUri !== currentSpaceUri) currentSpaceUri = spaceUri;
+    if (spaceUri && spaceUri !== currentSpaceUri) {
+      currentSpaceUri = spaceUri;
+      spaceNoticeError = null;
+    }
   }
 
   $: wired = Boolean(spaceService && agent);
@@ -172,6 +176,7 @@
     }
     creating = true;
     createError = null;
+    spaceNoticeError = null;
     notice = null;
     try {
       const created = await spaceService.createSpace(agent, {});
@@ -183,7 +188,17 @@
       currentSpaceUri = created.uri;
       membersLoadedFor = null;
       notice = 'Private household Space created. Share the invite link, then approve the member DID.';
-      if (onSpaceCreated) await onSpaceCreated(created);
+      if (onSpaceCreated) {
+        try {
+          await onSpaceCreated(created);
+        } catch (error) {
+          if (!destroyed) {
+            const detail =
+              error instanceof Error && error.message ? error.message : 'Something went wrong.';
+            spaceNoticeError = `The household Space was created, but saving it in this app failed: ${detail}`;
+          }
+        }
+      }
     } catch (error) {
       if (!destroyed) createError = applyActionError(error);
     } finally {
@@ -362,6 +377,10 @@
         <Icon name="clock" size={16} />
         Offline — you can still copy the invite link. Creating a Space or changing members waits for a connection.
       </p>
+    {/if}
+
+    {#if spaceNoticeError}
+      <p class="flow-error" role="alert">{spaceNoticeError}</p>
     {/if}
 
     {#if !currentSpaceUri}

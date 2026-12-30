@@ -240,6 +240,17 @@ test('CreateSpaceFlow uses injectable SpaceService boundary to create/invite/app
     /#if members\.length > 0 && membersLoadedFor === currentSpaceUri && !membersError/,
     'member rows render only for the currently loaded Space URI and not on error'
   );
+  assert.match(source, /let spaceNoticeError: string \| null = null;/);
+  assert.match(
+    source,
+    /\{#if spaceNoticeError\}\s*<p class="flow-error" role="alert">\{spaceNoticeError\}<\/p>\s*\{\/if\}/,
+    'onSpaceCreated failures are surfaced in the Space view'
+  );
+  assert.match(
+    source,
+    /try \{\s*await onSpaceCreated\(created\);\s*\} catch \(error\) \{[\s\S]*?spaceNoticeError = /,
+    'onSpaceCreated is caught separately from Space creation'
+  );
   assert.doesNotMatch(source, /qrcode|QRCode|html5-qrcode|qr-code/i, 'no QR dependency');
   assert.doesNotMatch(source, /border:\s*1px/, 'borderless design: no fingernail borders');
   const linkInputTag = source.match(/<input[\s\S]*?id="household-invite-link"[\s\S]*?\/>/)?.[0] ?? '';
