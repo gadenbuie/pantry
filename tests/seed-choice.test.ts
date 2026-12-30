@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   countSeedSource,
   createSeedOperationId,
@@ -238,4 +239,74 @@ test('describeSeedChoiceSuccess reports counts and keeps local data copy for eve
   assert.match(startShared.detail, /not imported or deleted/);
   assert.match(startShared.detail, /local pantry is still saved/);
   assert.deepEqual(startShared.stats, []);
+});
+
+test('SeedChoiceDialog stays unwired-safe, explicit-choice, and borderless', () => {
+  const source = readFileSync(
+    new URL('../src/components/SeedChoiceDialog.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(source, /type SeedChoiceService/);
+  assert.match(source, /export let service: SeedChoiceService \| null = null/);
+  assert.match(source, /\{#if !wired\}/);
+  assert.match(source, /isn’t connected on this device yet/);
+  assert.match(source, /local pantry is unchanged/);
+  assert.match(source, /stats\.items <= 0/);
+  assert.match(source, /seedChoiceBlockReason/);
+  assert.match(source, /disabled=\{blockReason !== null\}/);
+  assert.match(source, /type="radio"/);
+  assert.match(source, /on:change=\{\(\) => selectChoice\(option\.id\)\}/);
+  assert.match(source, /if \(!selected \|\| phase === 'submitting'\) return;/);
+  assert.match(source, /if \(blockReason !== null\) return;/);
+  assert.match(source, /const mode = seedChoiceMode\(choice\);/);
+  assert.match(source, /if \(!mode\) \{[\s\S]*?phase = 'done';[\s\S]*?return;\s*\}/);
+  assert.match(source, /await service\.apply\(\{/);
+  assert.match(source, /operationId: runOperationId/);
+  assert.match(source, /phase === 'submitting'/);
+  assert.match(source, /phase === 'done' && successView/);
+  assert.match(source, /phase === 'error' && errorView/);
+  assert.match(source, /\{#if !effectiveOnline\}/);
+  assert.match(source, /Try again/);
+  assert.match(source, /Cancel/);
+  assert.match(source, /Done/);
+  assert.match(source, /role="status"/);
+  assert.match(source, /role="alert"/);
+  assert.match(source, /aria-busy=/);
+  assert.match(source, /view\.localSafetyNote/);
+  assert.match(source, /view\.countLabel/);
+  assert.match(source, /\.choice-close \{[\s\S]*?width: 44px;[\s\S]*?height: 44px;/);
+  assert.match(source, /\.choice-actions > button \{ flex: 1 1 140px; min-height: 48px; \}/);
+  assert.doesNotMatch(source, /border:\s*1px/, 'borderless design: no fingernail borders');
+  assert.doesNotMatch(
+    source,
+    /seedSharedPantry|localStorage|sessionStorage|fetch\(|SharedPantryRepository|XMLHttpRequest/,
+    'dialog never touches storage, repositories, or network directly'
+  );
+});
+
+test('Settings Household sync mounts SeedChoiceDialog after create/approval via injectable props', () => {
+  const section = readFileSync(
+    new URL('../src/components/HouseholdSyncSection.svelte', import.meta.url),
+    'utf8'
+  );
+  const settings = readFileSync(
+    new URL('../src/components/SettingsSheet.svelte', import.meta.url),
+    'utf8'
+  );
+  assert.match(section, /import SeedChoiceDialog/);
+  assert.match(section, /import \{ countSeedSource \}/);
+  assert.match(section, /export let seedService: SeedChoiceService \| null = null/);
+  assert.match(section, /export let seedLocalItems: SeedSource = \[\]/);
+  assert.match(section, /export let seedOnline: boolean \| null = null/);
+  assert.match(section, /async function handleSpaceCreated\(space: CreatedSpace\)[\s\S]*?if \(onSpaceCreated\) await onSpaceCreated\(space\);[\s\S]*?offerSeedChoice\('authority'/);
+  assert.match(section, /async function handleJoinApproved\(context: JoinApprovalContext\)[\s\S]*?if \(onJoinApproved\) await onJoinApproved\(context\);[\s\S]*?offerSeedChoice\('member'/);
+  assert.match(section, /onSpaceCreated=\{handleSpaceCreated\}/);
+  assert.match(section, /onApproved=\{handleJoinApproved\}/);
+  assert.match(section, /<SeedChoiceDialog[\s\S]*?role=\{seedRole\}[\s\S]*?localItems=\{seedLocalItems\}[\s\S]*?service=\{seedService\}[\s\S]*?online=\{seedOnline\}[\s\S]*?onClose=\{\(\) => \(seedRole = null\)\}/);
+  assert.match(section, /if \(countSeedSource\(seedLocalItems\)\.items <= 0\) return;/);
+  assert.match(section, /if \(key && seedOfferedKey === key\) return;/);
+  assert.match(settings, /import type \{ SeedChoiceService \}/);
+  assert.match(settings, /export let seedService: SeedChoiceService \| null = null/);
+  assert.match(settings, /export let seedLocalItems: SeedSource \| null = null/);
+  assert.match(settings, /\{seedService\}[\s\S]*?seedLocalItems=\{seedLocalItems \?\? \$pantry\}[\s\S]*?\{seedOnline\}/);
 });

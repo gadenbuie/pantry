@@ -15,6 +15,8 @@
   } from '../lib/atproto/space';
   import type { AuthSessionService } from '../lib/atproto/oauth.ts';
   import type { JoinApprovalCheck, JoinApprovalContext } from '../lib/atproto/invite.ts';
+  import type { SeedSource } from '../lib/sync/seed';
+  import type { SeedChoiceService } from '../lib/sync/seedChoice';
 
   export let onClose: () => void;
   export let onOpenInsights: () => void = () => {};
@@ -37,6 +39,11 @@
   export let joinInviteHref: string | null = null;
   export let joinCheckApproval: JoinApprovalCheck | null = null;
   export let onJoinApproved: ((context: JoinApprovalContext) => void | Promise<void>) | null = null;
+  // Optional seed/merge choice wiring; absent service leaves the dialog inert.
+  export let seedService: SeedChoiceService | null = null;
+  export let seedLocalItems: SeedSource | null = null;
+  export let seedOnline: boolean | null = null;
+  export let seedOperationId: string | null = null;
   let importInput: HTMLInputElement;
   let confirmClear = false;
 
@@ -137,6 +144,10 @@
     {joinInviteHref}
     {joinCheckApproval}
     {onJoinApproved}
+    {seedService}
+    seedLocalItems={seedLocalItems ?? $pantry}
+    {seedOnline}
+    {seedOperationId}
   />
 
   <h3>Backup & restore</h3>
