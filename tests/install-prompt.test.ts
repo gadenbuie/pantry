@@ -96,8 +96,10 @@ test('PantryView shows a dismissible borderless install card only before sign-in
   assert.match(source, /export let signedIn = false;/);
   assert.match(
     source,
-    /\$: showInstallPrompt = Boolean\([\s\S]*?installPrompt &&[\s\S]*?!signedIn &&[\s\S]*?allCount === 0 &&[\s\S]*?queueCount === 0 &&[\s\S]*?listCount === 0[\s\S]*?\)/
+    /\$: showInstallPrompt = Boolean\([\s\S]*?installPrompt &&[\s\S]*?viewPhase === 'empty' &&[\s\S]*?!signedIn &&[\s\S]*?queueCount === 0 &&[\s\S]*?listCount === 0[\s\S]*?\)/,
+    'the install prompt is withheld until the pantry is truly empty, not while hydrating'
   );
+  assert.match(source, /\$: viewPhase = resolvePantryViewPhase\(\{ hydrating, itemCount: allCount \}\);/);
   assert.match(
     source,
     /<InstallPromptCard[\s\S]*?platform=\{installPrompt\.platform\}[\s\S]*?onDismiss=\{dismissInstallPrompt\}[\s\S]*?dismissText="Not now"[\s\S]*?\/>/
