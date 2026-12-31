@@ -112,7 +112,20 @@ npm run preview   # HTTP preview on localhost:4173 (testing only; separate origi
 
 ## Publish the PWA and Lexicons (operator-only)
 
-Publishing is a one-time operator setup. **Every public action requires explicit operator approval and involvement**: enabling GitHub Pages, triggering a deploy, changing Cloudflare DNS/HTTPS, publishing Lexicon records, and running live two-account/device checks are not automated by repo behavior, and nothing in the local instructions above performs them. The values below describe the intended setup; live verification results are recorded only after the operator performs and confirms the steps.
+Publishing is a one-time operator setup. **Every public action requires explicit operator approval and involvement**: enabling GitHub Pages, triggering a deploy, changing Cloudflare DNS/HTTPS, publishing Lexicon records, and running live two-account/device checks are not automated by repo behavior, and nothing in the local instructions above performs them.
+
+### Verified live state (2026-12-30)
+
+The public setup was completed and verified by the operator and agent on 2026-12-30:
+
+- `https://pantry.grrrck.xyz/` returns `200` over HTTPS; plain HTTP redirects (`301`) to HTTPS; GitHub Pages serves root-relative hashed assets, `manifest.webmanifest`, `sw.js`, and `precache-assets.json` as expected.
+- `public/client-metadata.json` matches the live `https://pantry.grrrck.xyz/client-metadata.json` byte-for-byte and advertises only public OAuth client metadata (Pantry origin, redirect URI, logo, `atproto` + Pantry Space scope, DPoP/public-client settings).
+- Cloudflare DNS has the explicit CNAME `pantry.grrrck.xyz → gadenbuie.github.io`, the GitHub Pages account-verification TXT record is in place, and HTTPS is enforced on GitHub Pages.
+- `_lexicon.pantry.grrrck.xyz` TXT resolves to the authority DID, and all four `com.atproto.lexicon.schema` records (`xyz.grrrck.pantry.space`, `.item`, `.movement`, `.shoppingPick`) resolve from the authority's PDS.
+- Real-device verification completed on the installed iPhone Home Screen PWAs with two AT Protocol accounts/PDS hosts: Space creation, invite/join/OAuth, member approval, seed/merge path, shared pantry edits, offline edits, concurrent same-item Use, clamp/Undo, Put away batch idempotency, metadata/tombstone sync, explicit shopping picks, and pick-mode exit. Known follow-ups are tracked in the tracker (offline cold-start empty-state flash, deferred write-triggered sync, pull-to-refresh). Exports and sign-out/leave fallback are covered by automated tests; no destructive live sign-out was performed on family pantry data.
+- Repository hygiene check: no `.lan-certs/`, private keys/certificates, `.env`, or credential files are tracked, and the production `dist/` contains no certificate artifacts. The GitHub Pages workflow remains manual `workflow_dispatch` only; later deploys still require explicit operator authorization.
+
+The steps below are the repeatable operator runbook; substitute fresh values for `<github-username>`/`<publisher-did>` if the setup changes.
 
 - Public app origin: `https://pantry.grrrck.xyz/` (stable once phones install it, because browser storage is origin-scoped).
 - OAuth metadata URL (`client_id`): `https://pantry.grrrck.xyz/client-metadata.json`; redirect URI is exactly `https://pantry.grrrck.xyz/`.
