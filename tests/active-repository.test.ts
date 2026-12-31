@@ -49,6 +49,7 @@ const scopeAliceB: SyncScope = { profile: 'prod', accountDid: ALICE, spaceUri: S
 
 const originalWindow = (globalThis as { window?: unknown }).window;
 const originalLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+const originalLocation = (globalThis as { location?: unknown }).location;
 
 function installFakeStorage(initial: Record<string, string> = {}) {
   const map = new Map(Object.entries(initial));
@@ -74,6 +75,8 @@ function restoreGlobals() {
   if (originalLocalStorage === undefined)
     delete (globalThis as { localStorage?: unknown }).localStorage;
   else (globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage;
+  if (originalLocation === undefined) delete (globalThis as { location?: unknown }).location;
+  else (globalThis as { location?: unknown }).location = originalLocation;
 }
 
 function emptyData(): PantryData {
@@ -189,6 +192,7 @@ test('starts local-only; switching modes updates the view and preserves local da
   const { active, store, localPantry } = harness;
 
   assert.equal(active.getStatus().mode, 'local-only');
+  assert.equal(active.getStatus().hydrating, false, 'local-only never enters a shared loading state');
   assert.deepEqual(await store.listKeys(''), []);
   assert.equal(harness.sharedCreations.count, 0);
 
@@ -394,9 +398,13 @@ test('shared activation failure returns local-only without disturbing local data
   await active.createItem({ name: 'Coffee' }, 2, 'manual');
   assert.equal(active.getData().items[0].name, 'Coffee');
 
-  const connected = await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A });
+  const connecting = active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A });
+  assert.equal(active.getStatus().hydrating, true, 'shared activation starts in hydration');
+  assert.equal(active.getData().items.length, 0, 'local items hide behind shared hydration');
+  const connected = await connecting;
   assert.equal(connected, false);
   assert.equal(active.getStatus().mode, 'local-only');
+  assert.equal(active.getStatus().hydrating, false);
   assert.equal(active.getStatus().errorKind, 'unknown');
   assert.ok(active.getStatus().error);
   assert.equal(active.getData().items[0].name, 'Coffee');
@@ -731,6 +739,96 @@ test('persists the active Space per profile and restores it through launch auth 
   assert.equal(readSavedHouseholdSpace('prod', storage.localStorage), null);
 });
 
+test('shared cold start hydrates from saved markers and cache without exposing local or stale data', async () => {
+  const keys = storageKeysForProfile('prod');
+  const storage = installFakeStorage({
+    [keys.authSession]: ALICE,
+    [keys.householdSpace]: SPACE_A
+  });
+  const localPantry = createLocalPantryRepository();
+  localPantry.createItem({ name: 'Local Coffee' }, 1, 'manual');
+  const store = new InMemoryKeyValueStore();
+  const seedRepo = createSharedPantryRepository({
+    store,
+    scope: scopeAliceA,
+    now: () => now,
+    random: fixedRandom(5)
+  });
+  const seeded = await seedRepo.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 2, 'scan');
+  assert.equal(seeded.ok, true);
+  const harness = makeHarness({ storage, store });
+
+  // The constructor already holds a loading state for a saved shared
+  // household: local-only items are not published as an empty shared pantry.
+  assert.equal(harness.active.getStatus().hydrating, true);
+  assert.equal(harness.active.getStatus().mode, 'local-only');
+  assert.equal(harness.active.getData().items.length, 0);
+  assert.deepEqual(harness.active.getShoppingIds(), []);
+
+  // Launch auth initializing keeps loading until shared activation begins.
+  const initializing = await harness.active.applyLaunchAuthState({
+    phase: 'initializing',
+    source: 'restore',
+    did: ALICE
+  });
+  assert.equal(initializing.hydrating, true);
+  assert.equal(harness.active.getData().items.length, 0);
+
+  // Activation clears the view and stays hydrating until the scoped cache is
+  // folded; the shared items then replace the loading skeleton.
+  const activation = harness.active.applyLaunchAuthState({
+    phase: 'signed-in',
+    source: 'restore',
+    session: { did: ALICE, hasPantryScope: true }
+  });
+  assert.equal(harness.active.getStatus().mode, 'shared');
+  assert.equal(harness.active.getStatus().hydrating, true);
+  assert.equal(harness.active.getData().items.length, 0);
+  const restored = await activation;
+  assert.equal(restored.mode, 'shared');
+  assert.equal(restored.hydrating, false);
+  assert.deepEqual(harness.active.getData().items.map((item) => item.name), ['Oats']);
+  assert.equal(harness.localPantry.load().items[0].name, 'Local Coffee');
+});
+
+test('pending shared cold start falls back to local data without loading state on failed restore', async () => {
+  const keys = storageKeysForProfile('prod');
+  const storage = installFakeStorage({
+    [keys.authSession]: ALICE,
+    [keys.householdSpace]: SPACE_A
+  });
+  const localPantry = createLocalPantryRepository();
+  localPantry.createItem({ name: 'Local Coffee' }, 1, 'manual');
+  const harness = makeHarness({ storage });
+  assert.equal(harness.active.getStatus().hydrating, true);
+  assert.equal(harness.active.getData().items.length, 0);
+
+  const failed = await harness.active.applyLaunchAuthState({
+    phase: 'failed',
+    source: 'restore',
+    did: ALICE,
+    error: { kind: 'transient' }
+  });
+  assert.equal(failed.mode, 'local-only');
+  assert.equal(failed.hydrating, false);
+  assert.deepEqual(harness.active.getData().items.map((item) => item.name), ['Local Coffee']);
+  assert.equal(readSavedHouseholdSpace('prod', storage.localStorage), SPACE_A);
+});
+
+test('saved markers on a non-public origin stay synchronous local-only with no hydration state', () => {
+  const keys = storageKeysForProfile('prod');
+  const storage = installFakeStorage({
+    [keys.authSession]: ALICE,
+    [keys.householdSpace]: SPACE_A
+  });
+  const localPantry = createLocalPantryRepository();
+  localPantry.createItem({ name: 'Local Coffee' }, 1, 'manual');
+  (globalThis as { location?: unknown }).location = { origin: 'http://localhost:5174' };
+  const harness = makeHarness({ storage });
+  assert.equal(harness.active.getStatus().hydrating, false);
+  assert.deepEqual(harness.active.getData().items.map((item) => item.name), ['Local Coffee']);
+});
+
 test('launch auth failures keep source/kind, pause transient restores in local view, and only auth settles signed-out', async () => {
   const harness = makeHarness();
   const { active } = harness;
@@ -872,9 +970,14 @@ test('Space changes reset the active view and disconnect from the Space without 
   assert.equal(active.getStatus().mode, 'shared');
   assert.equal(active.getData().items[0].name, 'Oats');
 
-  const switched = await active.setHouseholdSpace(SPACE_B);
+  const switching = active.setHouseholdSpace(SPACE_B);
+  assert.equal(active.getStatus().hydrating, true, 'Space switch shows loading while hydrating');
+  assert.equal(active.getData().items.length, 0, 'previous Space items never show during switch');
+  assert.deepEqual(active.getShoppingIds(), []);
+  const switched = await switching;
   assert.equal(switched.mode, 'shared');
   assert.equal(switched.spaceUri, SPACE_B);
+  assert.equal(switched.hydrating, false);
   assert.equal(active.getStatus().spaceUri, SPACE_B);
   assert.equal(active.getData().items.length, 0, 'new Space shows only its own cache');
   assert.equal(localPantry.load().items[0].name, 'Coffee');

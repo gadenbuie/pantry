@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { activePantry } from '../lib/store';
+  import { activeRepository } from '../lib/repository/activeRepository';
+  import { resolvePantryViewPhase } from '../lib/pantryLoading';
   import { scanQueue } from '../lib/scanQueue';
   import { activeShoppingList, selectedShoppingItems } from '../lib/shoppingList';
   import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
@@ -35,6 +37,8 @@
   let stickySentinel: HTMLDivElement;
   let stickyControlsActive = false;
   let installPrompt: InstallPromptCopy | null = null;
+  const activeStatus = activeRepository.status;
+  const skeletonRows = [0, 1, 2, 3, 4, 5];
 
   function readInstallPrompt(): InstallPromptCopy | null {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
@@ -86,6 +90,8 @@
   });
 
   $: allCount = $activePantry.items.length;
+  $: hydrating = $activeStatus.hydrating;
+  $: viewPhase = resolvePantryViewPhase({ hydrating, itemCount: allCount });
   $: outCount = $activePantry.items.filter((item) => stockStatus(item) === 'out').length;
   $: lowCount = $activePantry.items.filter((item) => stockStatus(item) === 'low').length;
   $: needCount = outCount + lowCount;
@@ -96,8 +102,8 @@
   $: queuedUnits = $scanQueue.items.reduce((sum, item) => sum + item.count, 0);
   $: showInstallPrompt = Boolean(
     installPrompt &&
+      viewPhase === 'empty' &&
       !signedIn &&
-      allCount === 0 &&
       queueCount === 0 &&
       listCount === 0
   );
@@ -249,7 +255,23 @@
     />
   {/if}
 
-  {#if allCount === 0}
+  {#if viewPhase === 'loading'}
+    <section class="pantry-loading" role="status" aria-live="polite" aria-label="Loading household pantry">
+      <p class="pantry-loading-note">Loading household pantry…</p>
+      <div class="pantry-grid" aria-hidden="true">
+        {#each skeletonRows as row (row)}
+          <div class="pantry-card skeleton-card">
+            <span class="skeleton-thumb"></span>
+            <div class="skeleton-copy">
+              <span class="skeleton-line skeleton-name"></span>
+              <span class="skeleton-line skeleton-meta"></span>
+            </div>
+            <span class="skeleton-stepper"></span>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {:else if viewPhase === 'empty'}
     <section class="empty-pantry card">
       <div class="empty-art" aria-hidden="true">
         <svg viewBox="0 0 120 120" width="112" height="112">
@@ -529,6 +551,23 @@
   .qty-btn:disabled { opacity: 0.4; cursor: default; }
   .qty-value { min-width: 27px; text-align: center; font-weight: 800; font-size: 1.22rem; line-height: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
   .qty-value.zero { color: var(--coral); }
+
+  .pantry-loading { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .pantry-loading-note { margin: 0 2px; font-size: 0.84rem; font-weight: 600; color: var(--muted); }
+  .skeleton-card { pointer-events: none; animation: skeleton-pulse 1.4s ease-in-out infinite; }
+  .skeleton-thumb { width: 46px; height: 46px; border-radius: 12px; background: var(--ice-soft); flex-shrink: 0; }
+  .skeleton-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .skeleton-line { display: block; height: 11px; border-radius: 999px; background: var(--ice-soft); }
+  .skeleton-name { width: min(62%, 180px); height: 13px; }
+  .skeleton-meta { width: min(42%, 120px); }
+  .skeleton-stepper { width: 86px; height: 46px; border-radius: 13px; background: #f0f6f9; flex-shrink: 0; }
+  @keyframes skeleton-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.62; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton-card { animation: none; }
+  }
 
   .card.empty-pantry { padding: 32px 22px 24px; text-align: center; margin-top: 10px; }
   .empty-art { margin: -4px auto 8px; width: fit-content; }
