@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { activePantry } from '../lib/store';
   import { activeRepository } from '../lib/repository/activeRepository';
-  import { resolvePantryViewPhase } from '../lib/pantryLoading';
+  import { pantryItemCount, resolvePantryViewPhase } from '../lib/pantryLoading';
   import { scanQueue } from '../lib/scanQueue';
   import { activeShoppingList, selectedShoppingItems } from '../lib/shoppingList';
   import { DATA_PROFILE, STORAGE_KEYS } from '../lib/profile';
@@ -89,7 +89,7 @@
     return () => observer.disconnect();
   });
 
-  $: allCount = $activePantry.items.length;
+  $: allCount = pantryItemCount($activePantry);
   $: hydrating = $activeStatus.hydrating;
   $: viewPhase = resolvePantryViewPhase({ hydrating, itemCount: allCount });
   $: outCount = $activePantry.items.filter((item) => stockStatus(item) === 'out').length;

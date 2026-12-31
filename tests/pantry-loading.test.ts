@@ -22,7 +22,11 @@ test('pantryItemCount tolerates missing and transient empty views', () => {
 
 test('PantryView renders a borderless loading skeleton and withholds empty/install prompts while hydrating', () => {
   const view = readFileSync(new URL('../src/views/PantryView.svelte', import.meta.url), 'utf8');
-  assert.match(view, /import \{ resolvePantryViewPhase \} from '\.\.\/lib\/pantryLoading'/);
+  assert.match(
+    view,
+    /import \{ pantryItemCount, resolvePantryViewPhase \} from '\.\.\/lib\/pantryLoading'/
+  );
+  assert.match(view, /\$: allCount = pantryItemCount\(\$activePantry\);/);
   assert.match(view, /\$: hydrating = \$activeStatus\.hydrating;/);
   assert.match(
     view,
