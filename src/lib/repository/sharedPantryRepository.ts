@@ -163,6 +163,12 @@ export type SharedPantryRepositoryOptions = {
   now?: () => number;
   /** Injectable random bytes for deterministic TIDs in tests. */
   random?: (length: number) => Uint8Array;
+  /**
+   * Called after a local write durably enqueues outbox operations (item
+   * metadata, movements, picks, scan batches, seeds). Failed enqueues never
+   * notify; observer errors are swallowed so they cannot fail a write.
+   */
+  onLocalWrite?: () => void;
 };
 
 /**
@@ -378,6 +384,16 @@ export function createSharedPantryRepository(
     return serializeSharedPantryWrite(store, scope, task);
   }
 
+  function notifyLocalWrite(): void {
+    const listener = options.onLocalWrite;
+    if (!listener) return;
+    try {
+      listener();
+    } catch {
+      // A write observer must never break a durably enqueued local write.
+    }
+  }
+
   function emptyRecords(): SharedRecords {
     return { metadata: [], movements: [], picks: [] };
   }
@@ -497,6 +513,7 @@ export function createSharedPantryRepository(
           })
         );
       }
+      if (ops.length) notifyLocalWrite();
       return entries;
     } catch (error) {
       const rollbackFailures: string[] = [];

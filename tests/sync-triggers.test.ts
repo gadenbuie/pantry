@@ -4,10 +4,12 @@ import { readFileSync } from 'node:fs';
 import {
   createSyncTriggers,
   DEFAULT_TRIGGER_INTERVAL_MS,
+  DEFAULT_WRITE_DEBOUNCE_MS,
   type SyncTriggers,
   type TriggerCycleResult,
   type TriggerEnvironment,
   type TriggerOptions,
+  type TriggerReason,
   type TriggerSyncMode
 } from '../src/lib/sync/triggers.ts';
 
@@ -159,10 +161,12 @@ interface HarnessOptions extends Partial<Omit<TriggerOptions, 'environment'>> {
 function harness(options: HarnessOptions = {}) {
   const env = options.env ?? new FakeEnvironment();
   const calls: string[] = [];
+  const flushReasons: TriggerReason[] = [];
   const errors: Array<{ error: unknown; phase: string }> = [];
   const flush =
     options.flush ??
-    (() => {
+    ((reason: TriggerReason) => {
+      flushReasons.push(reason);
       calls.push('flush');
       return options.flushImpl ? options.flushImpl() : 'flushed';
     });
@@ -178,12 +182,15 @@ function harness(options: HarnessOptions = {}) {
     flush,
     pull,
     ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
+    ...(options.writeDebounceMs !== undefined
+      ? { writeDebounceMs: options.writeDebounceMs }
+      : {}),
     onError: (error, phase) => {
       errors.push({ error, phase });
       options.onError?.(error, phase);
     }
   });
-  return { env, calls, errors, triggers };
+  return { env, calls, flushReasons, errors, triggers };
 }
 
 test('construction is inert and default mode is paused signed-out', async () => {
@@ -199,6 +206,7 @@ test('construction is inert and default mode is paused signed-out', async () => 
   assert.equal(triggers.isEligible, false);
   assert.equal(triggers.intervalMs, DEFAULT_TRIGGER_INTERVAL_MS);
   assert.equal(DEFAULT_TRIGGER_INTERVAL_MS, 45_000);
+  assert.equal(DEFAULT_WRITE_DEBOUNCE_MS, 250);
   assert.equal(env.listenerCount, 0);
   assert.equal(env.timerCount, 0);
   await settle();
@@ -717,6 +725,14 @@ test('rejects invalid interval and mode values', () => {
     () => createSyncTriggers({ environment: env, intervalMs: Number.NaN }),
     /Invalid trigger interval/
   );
+  assert.throws(
+    () => createSyncTriggers({ environment: env, writeDebounceMs: 0 }),
+    /Invalid trigger write debounce/
+  );
+  assert.throws(
+    () => createSyncTriggers({ environment: env, writeDebounceMs: Number.NaN }),
+    /Invalid trigger write debounce/
+  );
   const triggers = createSyncTriggers({ environment: env });
   assert.throws(
     () => triggers.setMode('bogus' as TriggerSyncMode),
@@ -785,6 +801,248 @@ test('recovery triggers requeue recoverable entries before flush while interval 
   await settle();
   assert.deepEqual(calls, ['requeue', 'flush', 'pull']);
   assert.equal(flushReasons.at(-1), 'foreground');
+  triggers.dispose();
+});
+
+test('write notifications run one trailing-debounced write cycle', async () => {
+  const { env, calls, flushReasons, triggers } = harness({ intervalMs: 1000, writeDebounceMs: 200 });
+  triggers.start();
+  await settle();
+  assert.deepEqual(calls, ['flush', 'pull']);
+  calls.length = 0;
+  flushReasons.length = 0;
+
+  triggers.notifyLocalWrite();
+  assert.equal(env.timerCount, 2, 'write debounce is separate from the poll timer');
+  await env.advance(100);
+  triggers.notifyLocalWrite();
+  assert.equal(env.nextDue(), 300, 'a later write resets the trailing debounce');
+  await env.advance(150);
+  assert.deepEqual(calls, [], 'nothing runs before the debounce settles');
+  await env.advance(50);
+  await settle();
+  assert.deepEqual(calls, ['flush', 'pull']);
+  assert.deepEqual(flushReasons, ['write']);
+  assert.equal(env.timerCount, 1);
+  assert.equal(env.nextDue(), env.now + 1000, 'the foreground poll timer is rearmed after the write cycle');
+  triggers.dispose();
+});
+
+test('write bursts coalesce into one cycle and a write during an in-flight cycle runs one follow-up', async () => {
+  const env = new FakeEnvironment();
+  const flushGate = deferred();
+  const flushReasons: TriggerReason[] = [];
+  let flushCalls = 0;
+  let pullCalls = 0;
+  let requeueCalls = 0;
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    writeDebounceMs: 200,
+    requeueRecoverable: () => {
+      requeueCalls += 1;
+    },
+    flush: async (reason) => {
+      flushCalls += 1;
+      flushReasons.push(reason);
+      if (flushCalls === 1) await flushGate.promise;
+    },
+    pull: () => {
+      pullCalls += 1;
+    }
+  });
+  triggers.start();
+  await settle();
+  assert.equal(flushCalls, 1);
+  assert.equal(pullCalls, 0);
+  assert.equal(requeueCalls, 1, 'launch recovery requeued before the launch flush');
+
+  // Two rapid writes while the launch flush is still in flight coalesce into
+  // one queued follow-up cycle.
+  triggers.notifyLocalWrite();
+  await env.advance(100);
+  triggers.notifyLocalWrite();
+  await env.advance(200);
+  assert.equal(flushCalls, 1, 'writes during a cycle do not start overlapping cycles');
+  assert.equal(pullCalls, 0);
+
+  flushGate.resolve();
+  for (let i = 0; i < 5; i += 1) await settle();
+  assert.equal(flushCalls, 2);
+  assert.equal(pullCalls, 2);
+  assert.deepEqual(flushReasons, ['launch', 'write']);
+  assert.equal(requeueCalls, 1, 'write-triggered flushes preserve recoverable backoff');
+  assert.equal(triggers.isRunning, false);
+  assert.equal(env.timerCount, 1);
+
+  flushReasons.length = 0;
+  for (let i = 0; i < 5; i += 1) triggers.notifyLocalWrite();
+  await env.advance(199);
+  assert.equal(flushReasons.length, 0);
+  await env.advance(1);
+  await settle();
+  assert.deepEqual(flushReasons, ['write'], 'a burst of writes runs one coalesced cycle');
+  assert.equal(flushCalls, 3);
+  assert.equal(pullCalls, 3);
+  triggers.dispose();
+});
+
+test('a write follow-up during a paused and resumed in-flight cycle preserves the recovery reason', async () => {
+  const env = new FakeEnvironment();
+  const flushGate = deferred();
+  const flushReasons: TriggerReason[] = [];
+  const calls: string[] = [];
+  let flushCalls = 0;
+  let requeueCalls = 0;
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    writeDebounceMs: 200,
+    requeueRecoverable: () => {
+      requeueCalls += 1;
+      calls.push('requeue');
+    },
+    flush: async (reason) => {
+      flushCalls += 1;
+      flushReasons.push(reason);
+      calls.push(`flush:${reason}`);
+      if (flushCalls === 1) await flushGate.promise;
+    },
+    pull: () => {
+      calls.push('pull');
+    }
+  });
+  triggers.start();
+  await settle();
+  assert.equal(flushCalls, 1);
+  assert.equal(requeueCalls, 1, 'launch recovery requeued before the launch flush');
+
+  // Pause then resume while the launch flush is still in flight: the resume
+  // queues a recovery follow-up ('foreground').
+  env.hide();
+  env.show();
+  // A write debounce fires before the in-flight cycle settles; it must not
+  // replace the queued recovery reason.
+  triggers.notifyLocalWrite();
+  await env.advance(200);
+  assert.equal(flushCalls, 1, 'no overlapping cycle while launch flush is in flight');
+
+  flushGate.resolve();
+  for (let i = 0; i < 5; i += 1) await settle();
+  assert.deepEqual(flushReasons, ['launch', 'foreground']);
+  assert.equal(requeueCalls, 2, 'the follow-up recovery cycle still requeues recoverable entries');
+  assert.deepEqual(calls, [
+    'requeue',
+    'flush:launch',
+    'pull',
+    'requeue',
+    'flush:foreground',
+    'pull'
+  ]);
+  assert.equal(triggers.isRunning, false);
+  triggers.dispose();
+});
+
+test('write notifications stay inert while ineligible and pending debounce cancels on pause or dispose', async () => {
+  for (const mode of ['local-only', 'signed-out'] as TriggerSyncMode[]) {
+    const { env, calls, triggers } = harness({ mode, intervalMs: 1000, writeDebounceMs: 200 });
+    triggers.start();
+    await settle();
+    triggers.notifyLocalWrite();
+    assert.equal(env.timerCount, 0);
+    await env.advance(5000);
+    assert.deepEqual(calls, []);
+    triggers.dispose();
+  }
+
+  for (const state of ['hidden', 'offline'] as const) {
+    const env = new FakeEnvironment();
+    if (state === 'hidden') env.visible = false;
+    else env.online = false;
+    const { calls, triggers } = harness({ env, intervalMs: 1000, writeDebounceMs: 200 });
+    triggers.start();
+    await settle();
+    triggers.notifyLocalWrite();
+    assert.equal(env.timerCount, 0);
+    await env.advance(5000);
+    assert.deepEqual(calls, []);
+    triggers.dispose();
+  }
+
+  const { env, calls, triggers } = harness({ intervalMs: 1000, writeDebounceMs: 200 });
+  triggers.start();
+  await settle();
+  calls.length = 0;
+  triggers.notifyLocalWrite();
+  env.hide();
+  assert.equal(env.timerCount, 0, 'hiding cancels a pending write debounce');
+  await env.advance(5000);
+  assert.deepEqual(calls, []);
+  env.show();
+  await settle();
+  assert.deepEqual(calls, ['flush', 'pull'], 'foreground resumes with its normal cycle, not a stale write');
+
+  calls.length = 0;
+  triggers.notifyLocalWrite();
+  triggers.setMode('signed-out');
+  assert.equal(env.timerCount, 0, 'leaving shared cancels a pending write debounce');
+  await env.advance(5000);
+  assert.deepEqual(calls, []);
+
+  triggers.setMode('shared');
+  await settle();
+  calls.length = 0;
+  triggers.notifyLocalWrite();
+  triggers.dispose();
+  assert.equal(env.timerCount, 0, 'dispose cancels a pending write debounce');
+  await env.advance(5000);
+  assert.deepEqual(calls, []);
+});
+
+test('a foreground cycle absorbs a pending write debounce and write errors report without breaking polling', async () => {
+  const env = new FakeEnvironment();
+  const calls: string[] = [];
+  const errors: Array<{ error: unknown; phase: string }> = [];
+  const writeError = new Error('write flush failed');
+  let failWrite = false;
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    writeDebounceMs: 200,
+    flush: (reason) => {
+      calls.push(`flush:${reason}`);
+      if (failWrite && reason === 'write') throw writeError;
+    },
+    pull: () => {
+      calls.push('pull');
+    },
+    onError: (error, phase) => errors.push({ error, phase })
+  });
+  triggers.start();
+  await settle();
+  calls.length = 0;
+
+  triggers.notifyLocalWrite();
+  await triggers.refreshNow();
+  await settle();
+  assert.deepEqual(calls, ['flush:manual', 'pull']);
+  assert.equal(env.timerCount, 1, 'the manual cycle cleared the pending write timer');
+  await env.advance(200);
+  assert.deepEqual(calls, ['flush:manual', 'pull'], 'no duplicate write cycle follows');
+
+  calls.length = 0;
+  failWrite = true;
+  triggers.notifyLocalWrite();
+  await env.advance(200);
+  await settle();
+  assert.deepEqual(calls, ['flush:write', 'pull']);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].error, writeError);
+  assert.equal(errors[0].phase, 'flush');
+  assert.equal(env.timerCount, 1, 'polling remains scheduled after a write flush error');
   triggers.dispose();
 });
 

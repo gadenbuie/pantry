@@ -94,6 +94,11 @@ export interface ActivePantryRepository {
   subscribe(listener: PantryListener): PantryUnsubscribe;
   subscribeStatus(listener: (status: ActiveRepositoryStatus) => void): () => void;
   subscribeShopping(listener: (ids: string[]) => void): () => void;
+  /**
+   * Subscribe to successful local shared-repository writes that enqueued
+   * outbox work while this repository is active; inert in local-only mode.
+   */
+  subscribeLocalWrites(listener: () => void): () => void;
   getStatus(): ActiveRepositoryStatus;
   getData(): PantryData;
   getShoppingIds(): string[];
@@ -168,6 +173,7 @@ export interface ActiveRepositoryOptions {
     scope: SyncScope;
     now?: () => number;
     random?: (length: number) => Uint8Array;
+    onLocalWrite?: () => void;
   }) => SharedPantryRepository;
   now?: () => number;
   random?: (length: number) => Uint8Array;
@@ -380,6 +386,17 @@ export function createActiveRepository(
 
   let active: ActivePantryState = { kind: 'local' };
   let disposed = false;
+  const localWriteListeners = new Set<() => void>();
+
+  function notifyLocalWrites(): void {
+    for (const listener of [...localWriteListeners]) {
+      try {
+        listener();
+      } catch {
+        // A write observer must never break a successful local write.
+      }
+    }
+  }
 
   function clearSavedAuthMarker(): void {
     if (!storage) return;
@@ -511,7 +528,16 @@ export function createActiveRepository(
         store,
         scope,
         ...(options.now ? { now: options.now } : {}),
-        ...(options.random ? { random: options.random } : {})
+        ...(options.random ? { random: options.random } : {}),
+        onLocalWrite: () => {
+          if (
+            activeToken === token &&
+            active.kind === 'shared' &&
+            active.repo === repo
+          ) {
+            notifyLocalWrites();
+          }
+        }
       });
       shopping = createSharedShoppingRepository(repo);
     } catch (cause) {
@@ -867,6 +893,14 @@ export function createActiveRepository(
       return shoppingStore.subscribe(listener);
     },
 
+    subscribeLocalWrites(listener: () => void): () => void {
+      if (disposed) return () => {};
+      localWriteListeners.add(listener);
+      return () => {
+        localWriteListeners.delete(listener);
+      };
+    },
+
     getStatus(): ActiveRepositoryStatus {
       return get(statusStore);
     },
@@ -1202,6 +1236,7 @@ export function createActiveRepository(
       detachShared();
       localPantryUnsubscribe();
       localShoppingUnsubscribe();
+      localWriteListeners.clear();
     }
   };
 

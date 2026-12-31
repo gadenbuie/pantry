@@ -896,6 +896,55 @@ test('Space changes reset the active view and disconnect from the Space without 
   assert.equal(active.getData().items[0].name, 'Coffee');
 });
 
+test('active repository notifies subscribeLocalWrites only for active shared writes', async () => {
+  const harness = makeHarness();
+  const { active } = harness;
+  let writes = 0;
+  const unsubscribe = active.subscribeLocalWrites(() => {
+    writes += 1;
+  });
+
+  await active.createItem({ name: 'Coffee' }, 1, 'manual');
+  assert.equal(writes, 0, 'local-only writes never notify shared write triggers');
+
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  const created = await active.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 2, 'scan');
+  assert.equal(created.ok, true);
+  assert.equal(writes, 1, 'shared pantry write notifies');
+  const itemId = created.ok ? created.value.item.id : '';
+  assert.equal((await active.toggleShopping(itemId)).ok, true);
+  assert.equal(writes, 2, 'shared shopping pick write notifies');
+  const beforeNoopClear = writes;
+  assert.equal((await active.clearShopping()).ok, true);
+  assert.equal(writes, beforeNoopClear + 1, 'clearing selected picks is a shared write');
+  assert.equal((await active.clearShopping()).ok, true);
+  assert.equal(writes, beforeNoopClear + 1, 'clearing with no picks selected does not notify');
+
+  const oldRepo = active.getSharedRepository();
+  assert.ok(oldRepo);
+  const switched = await active.setHouseholdSpace(SPACE_B);
+  assert.equal(switched.mode, 'shared');
+  assert.equal(switched.spaceUri, SPACE_B);
+  const beforeOldWrite = writes;
+  const oldWrite = await oldRepo.createItem({ name: 'Stale scope write' }, 1, 'manual');
+  assert.equal(oldWrite.ok, true);
+  assert.equal(writes, beforeOldWrite, 'writes to a detached scope repository do not notify');
+
+  assert.equal((await active.createItem({ name: 'New scope item' }, 1, 'manual')).ok, true);
+  assert.equal(writes, beforeOldWrite + 1);
+
+  await active.disconnect();
+  const beforeLocal = writes;
+  await active.createItem({ name: 'Local again' }, 1, 'manual');
+  assert.equal(writes, beforeLocal, 'writes after leaving shared mode do not notify');
+
+  unsubscribe();
+  assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+  const beforeUnsubscribed = writes;
+  await active.createItem({ name: 'Unobserved shared' }, 1, 'manual');
+  assert.equal(writes, beforeUnsubscribed, 'unsubscribed listeners stop receiving write notifications');
+});
+
 test('active pantry facade rejects adjust/undo failures while preserving no-op results', async () => {
   class FailableStore extends InMemoryKeyValueStore {
     failReads = false;

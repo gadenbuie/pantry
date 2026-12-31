@@ -402,6 +402,11 @@ export interface AppSyncRepository {
   refresh(): unknown | Promise<unknown>;
   /** Recompute pending outbox count from the shared outbox and publish status. */
   refreshPendingOutboxCount(): unknown | Promise<unknown>;
+  /**
+   * Subscribe to successful local shared-repository writes that enqueued
+   * outbox work. Subscribed only while shared; local-only stays inert.
+   */
+  subscribeLocalWrites?(listener: () => void): () => void;
 }
 
 export interface AppSyncRuntimeContext {
@@ -425,6 +430,8 @@ export interface AppSyncTriggersOptions {
   /** Injectable environment (bypasses the browser adapter; mainly for tests). */
   environment?: TriggerEnvironment;
   intervalMs?: number;
+  /** Trailing debounce for write-triggered cycles in ms; defaults to 250 ms. */
+  writeDebounceMs?: number;
   now?: () => number;
 }
 
@@ -470,9 +477,11 @@ function sameSnapshot(a: HouseholdSyncSnapshot, b: HouseholdSyncSnapshot): boole
  * listeners, no timers, no runtime/auth/transport construction, and no
  * network. Entering shared mode with a scope lazily calls `createRuntime`,
  * starts the browser environment + coordinator (launch/foreground/online/
- * interval/manual), and merges cycle success/error into the status snapshot.
- * Leaving shared mode or switching account/Space disposes the coordinator and
- * runtime immediately; `dispose()` does the same for app teardown.
+ * interval/manual/write-debounced), subscribes to local shared-repository
+ * writes to trigger debounced cycles, and merges cycle success/error into the
+ * status snapshot. Leaving shared mode or switching account/Space disposes the
+ * coordinator, runtime, and write subscription immediately; `dispose()` does
+ * the same for app teardown.
  */
 export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncTriggers {
   const { repository } = options;
@@ -490,6 +499,7 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
   let cycleHadError = false;
   let disposed = false;
   let unsubscribeStatus: (() => void) | null = null;
+  let unsubscribeLocalWrites: (() => void) | null = null;
   const listeners = new Set<(snapshot: HouseholdSyncSnapshot) => void>();
 
   function buildSnapshot(): HouseholdSyncSnapshot {
@@ -543,15 +553,24 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
     generation += 1;
     const activeCoordinator = coordinator;
     const activeRuntime = runtime;
+    const stopLocalWrites = unsubscribeLocalWrites;
     coordinator = null;
     runtime = null;
     environment = null;
     activeScopeKey = null;
     attemptedScopeKey = null;
+    unsubscribeLocalWrites = null;
     runtimeLastSyncAt = null;
     runtimeErrorKind = null;
     runtimeError = null;
     cycleHadError = false;
+    if (stopLocalWrites) {
+      try {
+        stopLocalWrites();
+      } catch {
+        // Disposal is best-effort cleanup.
+      }
+    }
     if (activeCoordinator) {
       try {
         activeCoordinator.dispose();
@@ -668,12 +687,26 @@ export function createAppSyncTriggers(options: AppSyncTriggersOptions): AppSyncT
       ...(requeueRecoverable ? { requeueRecoverable } : {}),
       pull,
       ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
+      ...(options.writeDebounceMs !== undefined
+        ? { writeDebounceMs: options.writeDebounceMs }
+        : {}),
       onError: (error) => {
         if (token !== generation || disposed) return;
         recordRuntimeError(error);
       }
     });
     coordinator = nextCoordinator;
+    if (typeof repository.subscribeLocalWrites === 'function') {
+      try {
+        unsubscribeLocalWrites =
+          repository.subscribeLocalWrites(() => {
+            if (token !== generation || disposed) return;
+            coordinator?.notifyLocalWrite();
+          }) ?? null;
+      } catch {
+        unsubscribeLocalWrites = null;
+      }
+    }
     nextCoordinator.start();
   }
 
