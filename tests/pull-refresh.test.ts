@@ -9,6 +9,7 @@ import {
   describePullRefresh,
   dismissPullRefresh,
   endPullRefresh,
+  isPullRefreshActive,
   isPullRefreshSettled,
   movePullRefresh,
   PULL_REFRESH_INDICATOR_HEIGHT,
@@ -62,6 +63,37 @@ test('pull-to-refresh is inert when disabled and only tracks one touch at scroll
 
   const secondFinger = begin(tracking, { touches: [touch(100, 10, 1), touch(100, 40, 2)] });
   assert.equal(secondFinger.status, 'idle', 'a second finger cancels an in-progress pull');
+
+  const armed = move(begin(idle), 100 + PULL_REFRESH_SLOP + PULL_REFRESH_THRESHOLD * 2).state;
+  assert.equal(armed.status, 'armed');
+  const secondFingerOnArmed = begin(armed, { touches: [touch(100, 10, 1), touch(100, 40, 2)] });
+  assert.equal(secondFingerOnArmed.status, 'idle', 'a second finger cancels an armed pull');
+});
+
+test('pull refresh active lifecycle spans gesture and feedback and clears when dismissed to idle', () => {
+  assert.equal(isPullRefreshActive('idle'), false);
+
+  let state = begin(createPullRefreshState());
+  assert.equal(state.status, 'tracking');
+  assert.equal(isPullRefreshActive(state.status), true);
+
+  state = move(state, 100 + PULL_REFRESH_SLOP + 20).state;
+  assert.equal(state.status, 'pulling');
+  assert.equal(isPullRefreshActive(state.status), true);
+
+  state = move(state, 100 + PULL_REFRESH_SLOP + PULL_REFRESH_THRESHOLD * 2).state;
+  assert.equal(state.status, 'armed');
+  assert.equal(isPullRefreshActive(state.status), true);
+
+  state = endPullRefresh(state).state;
+  assert.equal(state.status, 'refreshing');
+  assert.equal(isPullRefreshActive(state.status), true);
+
+  const success = completePullRefresh(state, 'refreshed');
+  assert.equal(isPullRefreshActive(success.status), true);
+  assert.equal(isPullRefreshActive(completePullRefresh(state, 'error').status), true);
+  assert.equal(isPullRefreshActive(completePullRefresh(state, 'inactive').status), true);
+  assert.equal(isPullRefreshActive(dismissPullRefresh(success).status), false);
 });
 
 test('small jitter, horizontal swipes, upward drags, and lost scroll top cancel without preventDefault', () => {
@@ -206,16 +238,40 @@ test('PantryView wires a shared-only, aria-live, borderless pull-to-refresh surf
   assert.match(view, /\$: pullRefreshEnabled = syncMode === 'shared' && viewPhase !== 'loading';/);
   assert.match(view, /bind:this=\{pageElement\}/);
   assert.match(view, /\$: syncPullRefreshListeners\(pageElement, pullRefreshEnabled\);/);
-  assert.match(view, /class="pull-refresh"/);
-  assert.match(view, /role="status"[\s\S]*?aria-live="polite"/);
-  assert.match(view, /Refreshing household pantry…|describePullRefresh\(/);
+  const pullMarkup =
+    view.match(/<div\s+class="pull-refresh"[\s\S]*?<div class="pull-refresh-pill"[\s\S]*?<\/div>\s*<\/div>/)?.[0] ?? '';
+  assert.ok(pullMarkup, 'pull-to-refresh indicator markup block exists');
+  assert.match(pullMarkup, /class="pull-refresh"/);
+  assert.match(pullMarkup, /role="status"/);
+  assert.match(pullMarkup, /aria-live="polite"/);
+  assert.match(pullMarkup, /\{pullRefreshView\.label\}/);
+  assert.doesNotMatch(pullMarkup, /pantry-loading/);
   assert.match(view, /addEventListener\('touchstart', handleTouchStart, \{ passive: true \}\)/);
   assert.match(view, /addEventListener\('touchmove', handleTouchMove, \{ passive: false \}\)/);
   assert.match(view, /addEventListener\('touchend', handleTouchEnd, \{ passive: true \}\)/);
   assert.match(view, /addEventListener\('touchcancel', handleTouchCancel, \{ passive: true \}\)/);
-  assert.match(view, /root\?\.classList\.add\('pantry-pull-refresh'\)/);
+  assert.match(
+    view,
+    /function syncPullRefreshClass\(active: boolean\): void \{[\s\S]*?document\.documentElement\.classList\.toggle\('pantry-pull-refresh', active\);/
+  );
+  assert.match(
+    view,
+    /\$: syncPullRefreshClass\(pullRefreshEnabled && isPullRefreshActive\(pullState\.status\)\);/
+  );
+  assert.doesNotMatch(view, /root\?\.classList\.add\('pantry-pull-refresh'\)/);
   assert.match(view, /root\?\.classList\.remove\('pantry-pull-refresh'\)/);
   assert.match(view, /target\.closest\('input, textarea, select'\)/);
+  const touchStart = view.match(/function handleTouchStart\(event: TouchEvent\): void \{[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(touchStart, 'handleTouchStart exists');
+  const multiTouchCheck = touchStart.indexOf('touches.length > 1');
+  assert.notEqual(multiTouchCheck, -1, 'multi-touch cancels even when a finger lands on an input');
+  assert.ok(
+    multiTouchCheck < touchStart.indexOf('isPullRefreshInputTarget(event.target)'),
+    'multi-touch cancellation runs before the input-target guard'
+  );
+  const touchEnd = view.match(/function handleTouchEnd\(event: TouchEvent\): void \{[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(touchEnd, 'handleTouchEnd exists');
+  assert.match(touchEnd, /endPullRefresh\(pullState, \{ cancelled: event\.touches\.length > 0 \}\)/);
   assert.match(view, /if \(result\.preventDefault && event\.cancelable\) event\.preventDefault\(\);/);
   assert.match(view, /overscroll-behavior-y: contain/);
   assert.match(view, /@media \(pointer: coarse\)/);

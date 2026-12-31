@@ -94,6 +94,15 @@ export function isPullRefreshSettled(status: PullRefreshStatus): boolean {
   return status === 'success' || status === 'error' || status === 'inactive';
 }
 
+/**
+ * True while a pull gesture, refresh, or settled result feedback is active.
+ * The Pantry screen uses this to toggle the shared gesture class on `<html>`
+ * only for the lifetime of the gesture/feedback rather than the whole mount.
+ */
+export function isPullRefreshActive(status: PullRefreshStatus): boolean {
+  return status !== 'idle';
+}
+
 function isTracking(status: PullRefreshStatus): boolean {
   return status === 'tracking' || status === 'pulling' || status === 'armed';
 }

@@ -19,6 +19,7 @@
     describePullRefresh,
     dismissPullRefresh,
     endPullRefresh,
+    isPullRefreshActive,
     isPullRefreshSettled,
     movePullRefresh,
     PULL_REFRESH_RESULT_MS,
@@ -108,15 +109,29 @@
     );
   }
 
+  function syncPullRefreshClass(active: boolean): void {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('pantry-pull-refresh', active);
+  }
+
   function attachPullRefreshListeners(node: HTMLElement): () => void {
     const root = typeof document !== 'undefined' ? document.documentElement : null;
 
     function handleTouchStart(event: TouchEvent): void {
+      const touches = Array.from(event.touches);
+      if (touches.length > 1) {
+        pullState = beginPullRefresh(pullState, {
+          enabled: true,
+          touches,
+          scrollY: typeof window === 'undefined' ? 0 : window.scrollY
+        });
+        return;
+      }
       if (isPullRefreshInputTarget(event.target)) return;
       if (isPullRefreshSettled(pullState.status)) clearPullResultTimer();
       pullState = beginPullRefresh(pullState, {
         enabled: true,
-        touches: Array.from(event.touches),
+        touches,
         scrollY: typeof window === 'undefined' ? 0 : window.scrollY
       });
     }
@@ -131,8 +146,8 @@
       if (result.preventDefault && event.cancelable) event.preventDefault();
     }
 
-    function handleTouchEnd(): void {
-      const result = endPullRefresh(pullState, { cancelled: false });
+    function handleTouchEnd(event: TouchEvent): void {
+      const result = endPullRefresh(pullState, { cancelled: event.touches.length > 0 });
       pullState = result.state;
       if (result.shouldRefresh) void runPullRefresh();
     }
@@ -142,7 +157,6 @@
       pullState = result.state;
     }
 
-    root?.classList.add('pantry-pull-refresh');
     node.addEventListener('touchstart', handleTouchStart, { passive: true });
     node.addEventListener('touchmove', handleTouchMove, { passive: false });
     node.addEventListener('touchend', handleTouchEnd, { passive: true });
@@ -233,6 +247,7 @@
   $: viewPhase = resolvePantryViewPhase({ hydrating, itemCount: allCount });
   $: pullRefreshEnabled = syncMode === 'shared' && viewPhase !== 'loading';
   $: pullRefreshView = describePullRefresh(pullState);
+  $: syncPullRefreshClass(pullRefreshEnabled && isPullRefreshActive(pullState.status));
   $: syncPullRefreshListeners(pageElement, pullRefreshEnabled);
   $: outCount = $activePantry.items.filter((item) => stockStatus(item) === 'out').length;
   $: lowCount = $activePantry.items.filter((item) => stockStatus(item) === 'low').length;
