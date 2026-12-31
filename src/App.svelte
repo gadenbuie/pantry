@@ -35,6 +35,7 @@
     type HouseholdSyncSnapshot
   } from './lib/sync/status';
   import { scanQueue } from './lib/scanQueue';
+  import { classifyPullRefreshCycle, type PullRefreshOutcome } from './lib/pullToRefresh';
   import { toasts } from './lib/toast';
   import type { ScanMode } from './lib/types';
   import Icon from './components/Icon.svelte';
@@ -207,6 +208,12 @@
     return appSyncTriggers?.getSnapshot() ?? syncSnapshot;
   }
 
+  async function handlePantryPullRefresh(): Promise<PullRefreshOutcome> {
+    const triggers = appSyncTriggers;
+    if (!triggers || triggers.mode !== 'shared') return 'inactive';
+    return classifyPullRefreshCycle(await triggers.refreshNow());
+  }
+
   function openSettings() {
     ensureSettingsServices();
     applyInviteUiState(openSettingsUiState(currentInviteUiState()));
@@ -336,6 +343,8 @@
         onLoadDemo={loadDemo}
         bind:pickMode={pickingShopping}
         signedIn={authState.phase === 'signed-in'}
+        syncMode={syncStatus.mode}
+        onPullRefresh={handlePantryPullRefresh}
       />
     {:else}
       <InsightsView

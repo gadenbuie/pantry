@@ -12,6 +12,21 @@
   } from '../lib/installPrompt';
   import { toasts } from '../lib/toast';
   import { filterAndSortItems, stockStatus } from '../lib/pantry';
+  import {
+    beginPullRefresh,
+    completePullRefresh,
+    createPullRefreshState,
+    describePullRefresh,
+    dismissPullRefresh,
+    endPullRefresh,
+    isPullRefreshActive,
+    isPullRefreshSettled,
+    movePullRefresh,
+    PULL_REFRESH_RESULT_MS,
+    type PullRefreshOutcome,
+    type PullRefreshState
+  } from '../lib/pullToRefresh';
+  import type { HouseholdSyncMode } from '../lib/sync/status';
   import type { PantryFilter, PantryItem, PantrySort, ScanMode } from '../lib/types';
   import Icon from '../components/Icon.svelte';
   import ItemImage from '../components/ItemImage.svelte';
@@ -26,6 +41,8 @@
   export let onLoadDemo: () => void;
   export let pickMode = false;
   export let signedIn = false;
+  export let syncMode: HouseholdSyncMode = 'local-only';
+  export let onPullRefresh: (() => Promise<PullRefreshOutcome>) | null = null;
 
   let query = '';
   let searchOpen = false;
@@ -37,8 +54,134 @@
   let stickySentinel: HTMLDivElement;
   let stickyControlsActive = false;
   let installPrompt: InstallPromptCopy | null = null;
+  let pullState: PullRefreshState = createPullRefreshState();
+  let pullRefreshView = describePullRefresh(pullState);
+  let pullRefreshEnabled = false;
+  let pullResultTimer: ReturnType<typeof setTimeout> | null = null;
+  let pullOperation = 0;
+  let pageElement: HTMLDivElement;
+  let detachPullListeners: (() => void) | null = null;
   const activeStatus = activeRepository.status;
   const skeletonRows = [0, 1, 2, 3, 4, 5];
+
+  function clearPullResultTimer(): void {
+    if (pullResultTimer !== null) {
+      clearTimeout(pullResultTimer);
+      pullResultTimer = null;
+    }
+  }
+
+  function resetPullRefreshState(): void {
+    pullOperation += 1;
+    clearPullResultTimer();
+    pullState = createPullRefreshState();
+  }
+
+  function schedulePullResultDismiss(): void {
+    clearPullResultTimer();
+    const operation = pullOperation;
+    pullResultTimer = setTimeout(() => {
+      pullResultTimer = null;
+      if (operation !== pullOperation) return;
+      pullState = dismissPullRefresh(pullState);
+    }, PULL_REFRESH_RESULT_MS);
+  }
+
+  async function runPullRefresh(): Promise<void> {
+    clearPullResultTimer();
+    const operation = pullOperation;
+    let outcome: PullRefreshOutcome;
+    try {
+      outcome = onPullRefresh ? await onPullRefresh() : 'inactive';
+    } catch {
+      outcome = 'error';
+    }
+    if (operation !== pullOperation) return;
+    pullState = completePullRefresh(pullState, outcome);
+    schedulePullResultDismiss();
+  }
+
+  function isPullRefreshInputTarget(target: EventTarget | null): boolean {
+    return (
+      typeof Element !== 'undefined' &&
+      target instanceof Element &&
+      target.closest('input, textarea, select') !== null
+    );
+  }
+
+  function syncPullRefreshClass(active: boolean): void {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('pantry-pull-refresh', active);
+  }
+
+  function attachPullRefreshListeners(node: HTMLElement): () => void {
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+
+    function handleTouchStart(event: TouchEvent): void {
+      const touches = Array.from(event.touches);
+      if (touches.length > 1) {
+        pullState = beginPullRefresh(pullState, {
+          enabled: true,
+          touches,
+          scrollY: typeof window === 'undefined' ? 0 : window.scrollY
+        });
+        return;
+      }
+      if (isPullRefreshInputTarget(event.target)) return;
+      if (isPullRefreshSettled(pullState.status)) clearPullResultTimer();
+      pullState = beginPullRefresh(pullState, {
+        enabled: true,
+        touches,
+        scrollY: typeof window === 'undefined' ? 0 : window.scrollY
+      });
+    }
+
+    function handleTouchMove(event: TouchEvent): void {
+      const result = movePullRefresh(pullState, {
+        enabled: true,
+        touches: Array.from(event.touches),
+        scrollY: typeof window === 'undefined' ? 0 : window.scrollY
+      });
+      pullState = result.state;
+      if (result.preventDefault && event.cancelable) event.preventDefault();
+    }
+
+    function handleTouchEnd(event: TouchEvent): void {
+      const result = endPullRefresh(pullState, { cancelled: event.touches.length > 0 });
+      pullState = result.state;
+      if (result.shouldRefresh) void runPullRefresh();
+    }
+
+    function handleTouchCancel(): void {
+      const result = endPullRefresh(pullState, { cancelled: true });
+      pullState = result.state;
+    }
+
+    node.addEventListener('touchstart', handleTouchStart, { passive: true });
+    node.addEventListener('touchmove', handleTouchMove, { passive: false });
+    node.addEventListener('touchend', handleTouchEnd, { passive: true });
+    node.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+    return () => {
+      node.removeEventListener('touchstart', handleTouchStart);
+      node.removeEventListener('touchmove', handleTouchMove);
+      node.removeEventListener('touchend', handleTouchEnd);
+      node.removeEventListener('touchcancel', handleTouchCancel);
+      root?.classList.remove('pantry-pull-refresh');
+    };
+  }
+
+  function syncPullRefreshListeners(node: HTMLDivElement | undefined, enabled: boolean): void {
+    if (enabled && node && !detachPullListeners) {
+      detachPullListeners = attachPullRefreshListeners(node);
+      return;
+    }
+    if (!enabled && detachPullListeners) {
+      const stop = detachPullListeners;
+      detachPullListeners = null;
+      stop();
+      resetPullRefreshState();
+    }
+  }
 
   function readInstallPrompt(): InstallPromptCopy | null {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
@@ -78,20 +221,34 @@
 
   onMount(() => {
     installPrompt = readInstallPrompt();
-    if (!stickySentinel) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        stickyControlsActive = !entry.isIntersecting;
-      },
-      { threshold: 0, rootMargin: '-1px 0px 0px 0px' }
-    );
-    observer.observe(stickySentinel);
-    return () => observer.disconnect();
+    const observer = stickySentinel
+      ? new IntersectionObserver(
+          ([entry]) => {
+            stickyControlsActive = !entry.isIntersecting;
+          },
+          { threshold: 0, rootMargin: '-1px 0px 0px 0px' }
+        )
+      : null;
+    if (stickySentinel) observer?.observe(stickySentinel);
+    return () => {
+      observer?.disconnect();
+      if (detachPullListeners) {
+        const stop = detachPullListeners;
+        detachPullListeners = null;
+        stop();
+      }
+      pullOperation += 1;
+      clearPullResultTimer();
+    };
   });
 
   $: allCount = pantryItemCount($activePantry);
   $: hydrating = $activeStatus.hydrating;
   $: viewPhase = resolvePantryViewPhase({ hydrating, itemCount: allCount });
+  $: pullRefreshEnabled = syncMode === 'shared' && viewPhase !== 'loading';
+  $: pullRefreshView = describePullRefresh(pullState);
+  $: syncPullRefreshClass(pullRefreshEnabled && isPullRefreshActive(pullState.status));
+  $: syncPullRefreshListeners(pageElement, pullRefreshEnabled);
   $: outCount = $activePantry.items.filter((item) => stockStatus(item) === 'out').length;
   $: lowCount = $activePantry.items.filter((item) => stockStatus(item) === 'low').length;
   $: needCount = outCount + lowCount;
@@ -158,7 +315,7 @@
   }
 }} />
 
-<div class="page pantry-page" class:picking={pickMode}>
+<div class="page pantry-page" class:picking={pickMode} bind:this={pageElement}>
   <div class="sticky-sentinel" bind:this={stickySentinel} aria-hidden="true"></div>
   <div class="pantry-sticky" class:is-stuck={stickyControlsActive}>
     <header class="sticky-page-header">
@@ -220,6 +377,32 @@
         </div>
       </section>
     {/if}
+  </div>
+
+  <div
+    class="pull-refresh"
+    class:dragging={pullRefreshView.dragging}
+    class:busy={pullRefreshView.busy}
+    class:success={pullRefreshView.tone === 'success'}
+    class:error={pullRefreshView.tone === 'error'}
+    style="height: {pullRefreshView.height}px"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+  >
+    <div class="pull-refresh-pill" style="opacity: {pullRefreshView.opacity}">
+      <span class="pull-refresh-icon" class:spinning={pullRefreshView.spinning} aria-hidden="true">
+        <Icon
+          name={pullRefreshView.tone === 'success'
+            ? 'check-circle'
+            : pullRefreshView.tone === 'error'
+              ? 'alert'
+              : 'refresh'}
+          size={18}
+        />
+      </span>
+      <span class="pull-refresh-label">{pullRefreshView.label}</span>
+    </div>
   </div>
 
   {#if DATA_PROFILE === 'dev'}
@@ -492,6 +675,55 @@
     .pantry-sticky .header-actions .icon-btn:hover { transform: none; }
     .search-toggle.active :global(svg),
     .cart-badge { animation: none; }
+  }
+
+  .pull-refresh {
+    height: 0;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: height 200ms ease;
+  }
+  .pull-refresh.dragging { transition: none; }
+  .pull-refresh-pill {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 7px 14px;
+    border: 0;
+    border-radius: 16px;
+    background: #fff;
+    color: var(--ink-soft);
+    box-shadow: 0 2px 8px rgba(27, 79, 114, 0.07);
+    font-size: 0.84rem;
+    font-weight: 650;
+  }
+  .pull-refresh-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    background: var(--ice-soft);
+    color: var(--petrol);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .pull-refresh.busy .pull-refresh-pill { color: var(--petrol); }
+  .pull-refresh.success .pull-refresh-icon { background: var(--ice); color: var(--petrol); }
+  .pull-refresh.error .pull-refresh-pill { color: #a82c1b; }
+  .pull-refresh.error .pull-refresh-icon { background: var(--coral-tint); color: var(--coral); }
+  .pull-refresh-icon.spinning :global(svg) { animation: pull-refresh-spin 900ms linear infinite; }
+  @keyframes pull-refresh-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .pull-refresh { transition: none; }
+    .pull-refresh-icon.spinning :global(svg) { animation: none; }
+  }
+  @media (pointer: coarse) {
+    :global(html.pantry-pull-refresh) { overscroll-behavior-y: contain; }
   }
 
   .dev-profile-banner { display: flex; align-items: center; gap: 8px; background: #fff2cf; color: #5c3b05; border: 0; border-radius: 12px; padding: 9px 12px; margin: 2px 0 10px; font-size: 0.78rem; }
