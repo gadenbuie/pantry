@@ -1,6 +1,7 @@
 import { get, writable, type Readable } from 'svelte/store';
 import { normalizeBarcode } from '../pantry.ts';
 import { DATA_PROFILE, storageKeysForProfile, type DataProfile } from '../profile.ts';
+import { PANTRY_PUBLIC_ORIGIN } from '../atproto/config.ts';
 import { parseSpaceUri } from '../atproto/space.ts';
 import type { SpaceAgentLike, SpaceTransport } from '../atproto/transport.ts';
 import { scanQueue } from '../scanQueue.ts';
@@ -77,6 +78,12 @@ export interface ActiveRepositoryStatus extends HouseholdSyncSnapshot {
   mode: HouseholdSyncMode;
   accountDid: string | null;
   spaceUri: string | null;
+  /**
+   * True while shared household data is restoring on cold start or hydrating
+   * from the scoped IndexedDB cache. The UI shows a loading skeleton instead
+   * of an empty pantry while this is set; local-only is always false.
+   */
+  hydrating: boolean;
   busy: boolean;
   errorKind: HouseholdSyncErrorKind | null;
   error: string | null;
@@ -247,6 +254,39 @@ function defaultStorage(): ActiveRepositoryStorage | null {
   return null;
 }
 
+function readSavedAuthDidMarker(
+  profile: DataProfile,
+  storage: ActiveRepositoryStorage | null | undefined
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(storageKeysForProfile(profile).authSession);
+    if (raw === null) return null;
+    const did = raw.trim();
+    return did.length > 0 && did.length <= 2048 && did.startsWith('did:') && !/\s/.test(did)
+      ? did
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Launch auth restore only runs on the stable public origin. A stale pair of
+ * markers on a LAN/dev origin must stay synchronous local-only.
+ */
+function launchRestoreOriginMatches(): boolean {
+  try {
+    const location = (globalThis as { location?: { origin?: unknown } }).location;
+    if (!location || typeof location.origin !== 'string' || location.origin.length === 0) {
+      return true;
+    }
+    return location.origin === PANTRY_PUBLIC_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
 /** Read and validate the persisted active household Space URI for a profile. */
 export function readSavedHouseholdSpace(
   profile: DataProfile,
@@ -365,9 +405,18 @@ export function createActiveRepository(
   let pendingOutboxCount = 0;
   let failedOutboxCount = 0;
   let activeToken = 0;
+  // A shared household cold start has both a persisted Space and a saved auth
+  // DID marker that launch auth will restore on the public origin. Keep the
+  // view in a loading state from the first render so local-only data never
+  // flashes as an empty shared pantry before IndexedDB hydration finishes.
+  const pendingSharedHydration =
+    desiredSpaceUri !== null &&
+    readSavedAuthDidMarker(profile, storage) !== null &&
+    launchRestoreOriginMatches();
+  let hydrating = pendingSharedHydration;
 
-  const initialData = localPantry.load();
-  const initialShopping = localShopping.load();
+  const initialData = pendingSharedHydration ? emptyData() : localPantry.load();
+  const initialShopping = pendingSharedHydration ? [] : localShopping.load();
   const dataStore = writable<PantryData>(initialData);
   const shoppingStore = writable<string[]>(initialShopping);
   const statusStore = writable<ActiveRepositoryStatus>({
@@ -375,6 +424,7 @@ export function createActiveRepository(
     profile,
     accountDid: session?.did ?? null,
     spaceUri: null,
+    hydrating,
     busy: false,
     errorKind: null,
     error: null,
@@ -414,6 +464,7 @@ export function createActiveRepository(
         profile,
         accountDid: active.scope.accountDid,
         spaceUri: active.scope.spaceUri,
+        hydrating,
         busy,
         errorKind,
         error,
@@ -430,6 +481,7 @@ export function createActiveRepository(
       profile,
       accountDid: signedOutFlag ? null : session?.did ?? null,
       spaceUri: null,
+      hydrating,
       busy,
       errorKind,
       error,
@@ -443,6 +495,12 @@ export function createActiveRepository(
   function publishSharedView(view: SharedPantryView): void {
     dataStore.set(view.data);
     shoppingStore.set([...view.selectedShoppingIds]);
+  }
+
+  function finishHydration(): void {
+    if (!hydrating) return;
+    hydrating = false;
+    publishStatus();
   }
 
   async function updatePendingOutboxCount(token: number, scope: SyncScope): Promise<void> {
@@ -477,11 +535,25 @@ export function createActiveRepository(
     activeToken += 1;
     detachShared();
     active = { kind: 'local' };
+    hydrating = false;
     busy = false;
     pendingOutboxCount = 0;
     failedOutboxCount = 0;
     dataStore.set(localPantry.load());
     shoppingStore.set(localShopping.load());
+    publishStatus();
+  }
+
+  function beginPendingSharedHydration(): void {
+    activeToken += 1;
+    detachShared();
+    active = { kind: 'local' };
+    hydrating = true;
+    busy = false;
+    pendingOutboxCount = 0;
+    failedOutboxCount = 0;
+    dataStore.set(emptyData());
+    shoppingStore.set([]);
     publishStatus();
   }
 
@@ -506,10 +578,10 @@ export function createActiveRepository(
   // Local repository changes publish only while local mode is active; shared
   // writes never touch this store, and shared views never read it.
   const localPantryUnsubscribe = localPantry.subscribe((data) => {
-    if (!disposed && active.kind === 'local') dataStore.set(data);
+    if (!disposed && active.kind === 'local' && !hydrating) dataStore.set(data);
   });
   const localShoppingUnsubscribe = localShopping.subscribe((ids) => {
-    if (!disposed && active.kind === 'local') shoppingStore.set(ids);
+    if (!disposed && active.kind === 'local' && !hydrating) shoppingStore.set(ids);
   });
   publishStatus();
 
@@ -564,16 +636,19 @@ export function createActiveRepository(
     viewUnsubscribe = repo.subscribeView((view) => {
       if (activeToken !== token || active !== candidate) return;
       publishSharedView(view);
+      finishHydration();
       void updatePendingOutboxCount(token, scope);
     });
 
-    // Publish the new scope immediately (empty until its cache is folded) so a
-    // mode switch never shows the previous account/Space or local pantry.
+    // Clear the previous scope/local view immediately and mark hydration in
+    // progress so the UI shows a loading skeleton, never stale or empty data,
+    // until this scope's cached view is folded.
     active = candidate;
     dataStore.set(emptyData());
     shoppingStore.set([]);
     pendingOutboxCount = 0;
     failedOutboxCount = 0;
+    hydrating = true;
     busy = true;
     errorKind = null;
     error = null;
@@ -587,6 +662,7 @@ export function createActiveRepository(
         return false;
       }
       publishSharedView(view);
+      finishHydration();
       if (detectorHook) {
         try {
           await detectorHook((batchId) => repo.isBatchCommitted(batchId));
@@ -726,6 +802,14 @@ export function createActiveRepository(
   ): Promise<ActiveRepositoryStatus> {
     const status = state?.status ?? state?.phase;
     const source = typeof state?.source === 'string' ? state.source : null;
+    if (status === 'initializing') {
+      // Launch restore/callback is in flight for a saved household Space:
+      // enter (or keep) the loading state instead of exposing local data.
+      if (desiredSpaceUri && active.kind === 'local' && !hydrating) {
+        beginPendingSharedHydration();
+      }
+      return get(statusStore);
+    }
     if (status === 'signed-in' && state.session?.did) {
       return await setSession({
         did: state.session.did,
@@ -828,9 +912,13 @@ export function createActiveRepository(
     if (active.kind === 'shared') {
       const current = active;
       const view = await current.repo.refresh();
-      if (active === current) publishSharedView(view);
+      if (active === current) {
+        publishSharedView(view);
+        finishHydration();
+      }
       return;
     }
+    if (hydrating) return;
     dataStore.set(localPantry.load());
     shoppingStore.set(localShopping.load());
   }

@@ -309,7 +309,9 @@
       </button>
       <div class="local-card">
         <span class="status-dot-green"></span>
-        {#if syncSnapshot.mode === 'shared'}
+        {#if syncStatus.hydrating}
+          <p><strong>Loading household pantry</strong><br />Reading cached items on this device</p>
+        {:else if syncSnapshot.mode === 'shared'}
           {#if syncSnapshot.errorKind || syncSnapshot.error || (syncSnapshot.failedOutboxCount ?? 0) > 0}
             <p><strong>Household sync issue</strong><br />Changes stay queued · Works offline</p>
           {:else}
