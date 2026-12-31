@@ -263,7 +263,13 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
 
   function run(reason: TriggerReason): Promise<TriggerCycleResult | null> {
     if (disposed || !started || !isEligible()) return Promise.resolve(null);
-    if (flight.isActive && (cyclePaused || reason === 'write')) queuedReason = reason;
+    if (
+      flight.isActive &&
+      (cyclePaused || reason === 'write') &&
+      (queuedReason === null || reason !== 'write')
+    ) {
+      queuedReason = reason;
+    }
     const promise = flight.run(async (): Promise<TriggerCycleResult | null> => {
       if (disposed || !started || !isEligible()) return null;
       clearTimer();

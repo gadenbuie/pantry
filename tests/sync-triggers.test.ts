@@ -888,6 +888,63 @@ test('write bursts coalesce into one cycle and a write during an in-flight cycle
   triggers.dispose();
 });
 
+test('a write follow-up during a paused and resumed in-flight cycle preserves the recovery reason', async () => {
+  const env = new FakeEnvironment();
+  const flushGate = deferred();
+  const flushReasons: TriggerReason[] = [];
+  const calls: string[] = [];
+  let flushCalls = 0;
+  let requeueCalls = 0;
+  const triggers = createSyncTriggers({
+    environment: env,
+    mode: 'shared',
+    intervalMs: 1000,
+    writeDebounceMs: 200,
+    requeueRecoverable: () => {
+      requeueCalls += 1;
+      calls.push('requeue');
+    },
+    flush: async (reason) => {
+      flushCalls += 1;
+      flushReasons.push(reason);
+      calls.push(`flush:${reason}`);
+      if (flushCalls === 1) await flushGate.promise;
+    },
+    pull: () => {
+      calls.push('pull');
+    }
+  });
+  triggers.start();
+  await settle();
+  assert.equal(flushCalls, 1);
+  assert.equal(requeueCalls, 1, 'launch recovery requeued before the launch flush');
+
+  // Pause then resume while the launch flush is still in flight: the resume
+  // queues a recovery follow-up ('foreground').
+  env.hide();
+  env.show();
+  // A write debounce fires before the in-flight cycle settles; it must not
+  // replace the queued recovery reason.
+  triggers.notifyLocalWrite();
+  await env.advance(200);
+  assert.equal(flushCalls, 1, 'no overlapping cycle while launch flush is in flight');
+
+  flushGate.resolve();
+  for (let i = 0; i < 5; i += 1) await settle();
+  assert.deepEqual(flushReasons, ['launch', 'foreground']);
+  assert.equal(requeueCalls, 2, 'the follow-up recovery cycle still requeues recoverable entries');
+  assert.deepEqual(calls, [
+    'requeue',
+    'flush:launch',
+    'pull',
+    'requeue',
+    'flush:foreground',
+    'pull'
+  ]);
+  assert.equal(triggers.isRunning, false);
+  triggers.dispose();
+});
+
 test('write notifications stay inert while ineligible and pending debounce cancels on pause or dispose', async () => {
   for (const mode of ['local-only', 'signed-out'] as TriggerSyncMode[]) {
     const { env, calls, triggers } = harness({ mode, intervalMs: 1000, writeDebounceMs: 200 });
