@@ -75,6 +75,7 @@ const SPACE_B = 'at:space/did:plc:authority/xyz.grrrck.pantry.space/3jzfcijpj2z2
 const SCOPE_A: SyncScope = { profile: 'prod', accountDid: ALICE, spaceUri: SPACE_A };
 const SCOPE_B: SyncScope = { profile: 'prod', accountDid: BOB, spaceUri: SPACE_B };
 const NOW = 1_700_000_000_000;
+const OATS_BARCODE = '4006381333931';
 
 async function settle(rounds = 12): Promise<void> {
   for (let i = 0; i < rounds; i += 1) await Promise.resolve();
@@ -191,10 +192,17 @@ function fakeRepository(initial: AppSyncRepositoryStatus, scope: SyncScope | nul
   let current = initial;
   let activeScope = scope;
   const listeners = new Set<(status: AppSyncRepositoryStatus) => void>();
+  const localWriteListeners = new Set<() => void>();
   let refreshCalls = 0;
+  let localWriteSubscribes = 0;
+  let localWriteUnsubscribes = 0;
   const repo: AppSyncRepository & {
     setStatus(next: AppSyncRepositoryStatus, nextScope?: SyncScope | null): void;
+    emitLocalWrite(): void;
     readonly refreshCalls: number;
+    readonly localWriteSubscribers: number;
+    readonly localWriteSubscribes: number;
+    readonly localWriteUnsubscribes: number;
   } = {
     getStatus: () => current,
     subscribeStatus(listener) {
@@ -209,8 +217,28 @@ function fakeRepository(initial: AppSyncRepositoryStatus, scope: SyncScope | nul
       refreshCalls += 1;
     },
     async refreshPendingOutboxCount() {},
+    subscribeLocalWrites(listener) {
+      localWriteSubscribes += 1;
+      localWriteListeners.add(listener);
+      return () => {
+        localWriteUnsubscribes += 1;
+        localWriteListeners.delete(listener);
+      };
+    },
+    emitLocalWrite() {
+      for (const listener of [...localWriteListeners]) listener();
+    },
     get refreshCalls() {
       return refreshCalls;
+    },
+    get localWriteSubscribers() {
+      return localWriteListeners.size;
+    },
+    get localWriteSubscribes() {
+      return localWriteSubscribes;
+    },
+    get localWriteUnsubscribes() {
+      return localWriteUnsubscribes;
     },
     setStatus(next, nextScope = activeScope) {
       current = next;
@@ -278,11 +306,15 @@ test('local-only startup creates no listeners, timers, runtime, auth, or network
   assert.equal(win.listenerCount, 0);
   assert.equal(doc.listenerCount, 0);
   assert.equal(win.timerCount, 0);
-  assert.equal(triggers.getSnapshot().mode, 'local-only');
-  assert.equal(triggers.getSnapshot().online, true);
+  assert.equal(repo.localWriteSubscribers, 0, 'local-only never subscribes to shared writes');
   assert.equal(await triggers.refreshNow(), null);
+  repo.emitLocalWrite();
+  await win.advance(1000);
   assert.equal(runtimeCalls, 0);
   assert.equal(win.listenerCount + doc.listenerCount, 0);
+  assert.equal(win.timerCount, 0);
+  assert.equal(triggers.getSnapshot().mode, 'local-only');
+  assert.equal(triggers.getSnapshot().online, true);
 
   repo.setStatus(status('signed-out', { errorKind: 'auth', error: 'Sign in again' }), null);
   await settle();
@@ -587,6 +619,174 @@ test('runtime factory failure leaves local app usable with a config/error status
   assert.equal(triggers.getSnapshot().error, 'Sync runtime is not configured.');
   assert.equal(await triggers.refreshNow(), null);
   triggers.dispose();
+});
+
+test('app triggers subscribe to local shared writes only in shared mode and run one debounced write cycle', async () => {
+  const win = new FakeWindow();
+  const repo = fakeRepository(status('local-only'), null);
+  const events: RuntimeEvent[] = [];
+  let clock = NOW;
+  const triggers = createAppSyncTriggers({
+    repository: repo,
+    createRuntime: () => fakeRuntime(events),
+    window: win,
+    document: win.document,
+    writeDebounceMs: 200,
+    now: () => clock
+  });
+  assert.equal(repo.localWriteSubscribers, 0);
+  repo.emitLocalWrite();
+  await win.advance(1000);
+  assert.equal(events.length, 0);
+  assert.equal(win.timerCount, 0);
+
+  repo.setStatus(status('shared', { accountDid: ALICE, spaceUri: SPACE_A }), SCOPE_A);
+  await settle();
+  assert.equal(repo.localWriteSubscribers, 1);
+  assert.deepEqual(events.map((event) => event.type), ['requeue', 'flush', 'pull']);
+  events.length = 0;
+
+  clock = NOW + 200;
+  repo.emitLocalWrite();
+  await win.advance(100);
+  repo.emitLocalWrite();
+  repo.emitLocalWrite();
+  await win.advance(199);
+  assert.equal(events.length, 0, 'rapid local writes coalesce until the debounce settles');
+  assert.equal(win.timerCount, 2, 'write debounce + foreground poll timer');
+  clock = NOW + 400;
+  await win.advance(1);
+  assert.deepEqual(events, [
+    { type: 'flush', reason: 'write' },
+    { type: 'pull' }
+  ]);
+  assert.equal(triggers.getSnapshot().lastSyncAt, NOW + 400);
+  assert.equal(win.timerCount, 1);
+
+  // Switching scope replaces the local-write subscription.
+  events.length = 0;
+  repo.setStatus(status('shared', { accountDid: BOB, spaceUri: SPACE_B }), SCOPE_B);
+  await settle();
+  assert.equal(repo.localWriteSubscribes, 2);
+  assert.equal(repo.localWriteUnsubscribes, 1);
+  assert.equal(repo.localWriteSubscribers, 1);
+  events.length = 0;
+  repo.emitLocalWrite();
+  await win.advance(200);
+  assert.deepEqual(events, [
+    { type: 'flush', reason: 'write' },
+    { type: 'pull' }
+  ]);
+
+  // Leaving shared mode disposes the subscription and stays inert.
+  events.length = 0;
+  repo.setStatus(status('local-only'), null);
+  await settle();
+  assert.equal(repo.localWriteSubscribers, 0);
+  assert.equal(repo.localWriteUnsubscribes, 2);
+  assert.deepEqual(events, [{ type: 'dispose' }]);
+  events.length = 0;
+  repo.emitLocalWrite();
+  await win.advance(1000);
+  assert.equal(events.length, 0);
+  assert.equal(win.timerCount, 0);
+
+  triggers.dispose();
+});
+
+test('real shared repository write (pantry + pick) triggers a coalesced debounced flush and pull', async () => {
+  const env = installFakeLocalStorage();
+  const store = new InMemoryKeyValueStore();
+  const active = createActiveRepository({
+    profile: 'prod',
+    localPantry: createLocalPantryRepository(),
+    localShopping: createLocalShoppingRepository(),
+    store,
+    storage: env.localStorage,
+    now: () => NOW,
+    random: fixedRandom(5),
+    setSharedBatchDetector: null
+  });
+  const outbox = new Outbox({ store, now: () => NOW, random: fixedRandom(5) });
+  const win = new FakeWindow();
+  try {
+    assert.equal(await active.connectHousehold({ accountDid: ALICE, spaceUri: SPACE_A }), true);
+    const auth = new FakeAuth(ALICE);
+    const transport = new FakeSpaceTransport();
+    let pullCalls = 0;
+    const triggers = createAppSyncTriggers({
+      repository: active,
+      createRuntime: ({ scope, repository }) =>
+        createSharedSyncRuntime({
+          scope,
+          repository: { refresh: () => repository.refresh() },
+          store: active.getSharedStore()!,
+          auth,
+          transport,
+          now: () => NOW,
+          random: fixedRandom(5),
+          pull: async () => {
+            pullCalls += 1;
+            return {
+              status: 'ok',
+              writers: [],
+              removedWriters: [],
+              fetched: 0,
+              upserted: 0,
+              unchanged: 0,
+              deleted: 0,
+              protected: 0,
+              skipped: [],
+              failures: [],
+              refreshed: false
+            };
+          }
+        }),
+      window: win,
+      document: win.document,
+      writeDebounceMs: 100,
+      now: () => NOW
+    });
+    for (let i = 0; i < 200 && triggers.getSnapshot().lastSyncAt === null; i += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(pullCalls, 1, 'launch cycle ran');
+    pullCalls = 0;
+
+    const created = await active.createItem({ name: 'Oats', barcode: OATS_BARCODE }, 2, 'scan');
+    assert.equal(created.ok, true);
+    const itemId = created.ok ? created.value.item.id : '';
+    assert.equal((await active.toggleShopping(itemId)).ok, true);
+    for (let i = 0; i < 200 && active.getStatus().pendingOutboxCount !== 3; i += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(active.getStatus().pendingOutboxCount, 3, 'outbox has metadata, movement, and pick');
+    assert.equal(pullCalls, 0, 'writes wait for the debounce instead of syncing immediately');
+    assert.equal(
+      transport.calls.some((call) => call.startsWith('putRecord:')),
+      false
+    );
+
+    await win.advance(99);
+    assert.equal(pullCalls, 0);
+    await win.advance(1);
+    for (let i = 0; i < 200 && pullCalls === 0; i += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(pullCalls, 1, 'coalesced write cycle flushed and pulled once');
+    assert.deepEqual(await outbox.list(SCOPE_A), []);
+    const puts = transport.calls.filter((call) => call.startsWith(`putRecord:${SPACE_A}:`));
+    assert.equal(puts.length, 3, 'metadata, movement, and shopping pick were flushed');
+    assert.ok(puts.some((call) => call.includes(PANTRY_RECORD_COLLECTIONS.shoppingPick)));
+    assert.equal(active.getStatus().pendingOutboxCount, 0);
+    assert.equal(triggers.getSnapshot().pendingOutboxCount, 0);
+    assert.equal(triggers.getSnapshot().errorKind, null);
+
+    triggers.dispose();
+  } finally {
+    active.dispose();
+    env.restore();
+  }
 });
 
 test('HouseholdSyncService adapter loads merged status, subscribes, refreshes via refreshNow, and connects', async () => {

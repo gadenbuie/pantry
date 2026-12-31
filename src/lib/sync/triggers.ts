@@ -9,7 +9,14 @@ import { createSingleFlight, type SingleFlight } from './outbox.ts';
 export type TriggerSyncMode = 'shared' | 'local-only' | 'signed-out';
 
 /** Why a sync cycle ran. */
-export type TriggerReason = 'launch' | 'foreground' | 'online' | 'interval' | 'manual' | 'mode';
+export type TriggerReason =
+  | 'launch'
+  | 'foreground'
+  | 'online'
+  | 'interval'
+  | 'manual'
+  | 'mode'
+  | 'write';
 
 export type TriggerPhase = 'flush' | 'pull';
 
@@ -46,14 +53,17 @@ export interface TriggerOptions {
   /**
    * Reset recoverable failed outbox entries before flushing on recovery or
    * explicit triggers (launch, foreground, online, mode, manual), never the
-   * gentle interval poll. Wire to `OutboxFlusher.requeueRecoverable` or pass
-   * `{ requeueRecoverable: true }` to `OutboxFlusher.flush` in the adapter.
+   * gentle interval poll or a write-triggered flush. Wire to
+   * `OutboxFlusher.requeueRecoverable` or pass `{ requeueRecoverable: true }`
+   * to `OutboxFlusher.flush` in the adapter.
    */
   requeueRecoverable?: () => unknown | Promise<unknown>;
   /** Pull remote changes; defaults to a no-op. */
   pull?: TriggerPull;
   /** Foreground polling interval in ms; defaults to 45 s (proposal: 30–60 s). */
   intervalMs?: number;
+  /** Trailing debounce for write-triggered cycles in ms; defaults to 250 ms. */
+  writeDebounceMs?: number;
   /** Called with a phase error after it is captured in the cycle result. */
   onError?: (error: unknown, phase: TriggerPhase) => void;
 }
@@ -89,11 +99,19 @@ export interface SyncTriggers {
    * cycle instead of starting another; resolves `null` when paused or disposed.
    */
   refreshNow(): Promise<TriggerCycleResult | null>;
+  /**
+   * Notify that a local shared write durably queued outbox work. Schedules one
+   * trailing-debounced cycle when started and eligible; repeated calls within
+   * the debounce interval coalesce. A write while a cycle is in flight queues one
+   * follow-up cycle after it settles. Ignored while paused or disposed.
+   */
+  notifyLocalWrite(): void;
   /** Remove listeners, cancel any timer, and ignore further triggers. */
   dispose(): void;
 }
 
 export const DEFAULT_TRIGGER_INTERVAL_MS = 45_000;
+export const DEFAULT_WRITE_DEBOUNCE_MS = 250;
 
 const MODES: readonly TriggerSyncMode[] = ['shared', 'local-only', 'signed-out'];
 
@@ -109,14 +127,26 @@ function assertInterval(intervalMs: unknown): asserts intervalMs is number {
   }
 }
 
+function assertDebounce(writeDebounceMs: unknown): asserts writeDebounceMs is number {
+  if (
+    typeof writeDebounceMs !== 'number' ||
+    !Number.isFinite(writeDebounceMs) ||
+    writeDebounceMs <= 0
+  ) {
+    throw new Error(`Invalid trigger write debounce: ${String(writeDebounceMs)}`);
+  }
+}
+
 /**
  * Foreground-only polling coordinator for shared pantry sync.
  *
  * Construction is inert: nothing runs or listens until `start()`. While
  * started and eligible (`mode === 'shared'`, visible, online) it runs a cycle
  * on launch, foreground/visibility changes to visible, the `online` event, a
- * gentle foreground timer (`intervalMs`, default 45 s), and `refreshNow()`.
- * It pauses immediately and cancels the timer when hidden, offline, local-only,
+ * gentle foreground timer (`intervalMs`, default 45 s), `refreshNow()`, and a
+ * trailing-debounced `notifyLocalWrite()` (`writeDebounceMs`, default 250 ms)
+ * so local shared writes flush promptly instead of waiting for the next poll.
+ * It pauses immediately and cancels all timers when hidden, offline, local-only,
  * or signed out, resuming with a cycle when eligibility returns.
  *
  * Each cycle flushes pending writes and then pulls remote changes, re-checking
@@ -132,12 +162,15 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
   const { environment, flush, requeueRecoverable, pull, onError } = options;
   const intervalMs = options.intervalMs ?? DEFAULT_TRIGGER_INTERVAL_MS;
   assertInterval(intervalMs);
+  const writeDebounceMs = options.writeDebounceMs ?? DEFAULT_WRITE_DEBOUNCE_MS;
+  assertDebounce(writeDebounceMs);
   let mode: TriggerSyncMode = options.mode ?? 'signed-out';
   assertMode(mode);
 
   let started = false;
   let disposed = false;
   let timer: { handle: unknown } | null = null;
+  let writeTimer: { handle: unknown } | null = null;
   let unsubscribers: Array<() => void> = [];
   /** Set when eligibility is lost while a cycle is in flight. */
   let cyclePaused = false;
@@ -173,6 +206,28 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
     }
   }
 
+  function clearWriteTimer(): void {
+    if (!writeTimer) return;
+    const active = writeTimer;
+    writeTimer = null;
+    environment.clearTimeout(active.handle);
+  }
+
+  function scheduleWriteTimer(): void {
+    clearWriteTimer();
+    if (disposed || !started || !isEligible()) return;
+    const entry = { handle: undefined as unknown };
+    writeTimer = entry;
+    entry.handle = environment.setTimeout(() => {
+      if (writeTimer !== entry) return;
+      writeTimer = null;
+      void run('write');
+    }, writeDebounceMs);
+    if (writeTimer === entry && entry.handle === undefined) {
+      writeTimer = null;
+    }
+  }
+
   function reportError(error: unknown, phase: TriggerPhase): void {
     if (!onError) return;
     try {
@@ -197,7 +252,8 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
   }
 
   function runFlush(reason: TriggerReason): Promise<TriggerPhaseResult | null> {
-    const shouldRequeue = reason !== 'interval' && requeueRecoverable !== undefined;
+    const shouldRequeue =
+      reason !== 'interval' && reason !== 'write' && requeueRecoverable !== undefined;
     if (!flush && !shouldRequeue) return Promise.resolve(null);
     return runPhase('flush', async () => {
       if (shouldRequeue) await requeueRecoverable?.();
@@ -207,10 +263,11 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
 
   function run(reason: TriggerReason): Promise<TriggerCycleResult | null> {
     if (disposed || !started || !isEligible()) return Promise.resolve(null);
-    if (flight.isActive && cyclePaused) queuedReason = reason;
+    if (flight.isActive && (cyclePaused || reason === 'write')) queuedReason = reason;
     const promise = flight.run(async (): Promise<TriggerCycleResult | null> => {
       if (disposed || !started || !isEligible()) return null;
       clearTimer();
+      clearWriteTimer();
       cyclePaused = false;
       const result: TriggerCycleResult = {
         reason,
@@ -238,6 +295,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
   function pauseForIneligibility(): void {
     if (flight.isActive) cyclePaused = true;
     clearTimer();
+    clearWriteTimer();
   }
 
   function handleOnline(): void {
@@ -250,6 +308,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
     if (disposed) return;
     if (flight.isActive) cyclePaused = true;
     clearTimer();
+    clearWriteTimer();
   }
 
   function handleVisibilityChange(): void {
@@ -303,6 +362,11 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
       return run('manual');
     },
 
+    notifyLocalWrite(): void {
+      if (disposed || !started || !isEligible()) return;
+      scheduleWriteTimer();
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -310,6 +374,7 @@ export function createSyncTriggers(options: TriggerOptions): SyncTriggers {
       cyclePaused = false;
       queuedReason = null;
       clearTimer();
+      clearWriteTimer();
       const subscriptions = unsubscribers;
       unsubscribers = [];
       for (const unsubscribe of subscriptions) {

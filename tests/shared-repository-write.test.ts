@@ -27,7 +27,8 @@ import {
 } from '../src/lib/repository/sharedPantryRepository.ts';
 import { createSharedShoppingRepository } from '../src/lib/repository/sharedShoppingRepository.ts';
 import type { RepositoryResult } from '../src/lib/repository/pantryRepository.ts';
-import type { PantryItem } from '../src/lib/types.ts';
+import { buildSeedPlan } from '../src/lib/sync/seed.ts';
+import type { PantryItem, QueuedScan } from '../src/lib/types.ts';
 
 const OATS_KEY = barcodeItemKey('4006381333931')!;
 const CORN_KEY = barcodeItemKey('96385074')!;
@@ -137,14 +138,37 @@ function putEntries(entries: OutboxEntry[]): OutboxPutEntry[] {
 
 function makeRepo(
   store: KeyValueStore,
-  options: { scope?: SyncScope; now: () => number; random?: (length: number) => Uint8Array }
+  options: {
+    scope?: SyncScope;
+    now: () => number;
+    random?: (length: number) => Uint8Array;
+    onLocalWrite?: () => void;
+  }
 ): SharedPantryRepository {
   return createSharedPantryRepository({
     store,
     scope: options.scope ?? prodAlice,
     now: options.now,
-    random: options.random ?? fixedRandom(3)
+    random: options.random ?? fixedRandom(3),
+    ...(options.onLocalWrite ? { onLocalWrite: options.onLocalWrite } : {})
   });
+}
+
+function queuedScan(barcode: string, name: string, count: number): QueuedScan {
+  return {
+    key: barcode,
+    barcode,
+    name,
+    brand: '',
+    size: '',
+    image: '',
+    lowThreshold: 0,
+    count,
+    nameEdited: false,
+    lookupState: 'done',
+    createdAt: 1,
+    updatedAt: 1
+  };
 }
 
 function byId(items: PantryItem[], id: string): PantryItem {
@@ -858,6 +882,107 @@ test('refresh read failure after a write returns storage, keeps the outbox entry
   assert.equal(entries[0].collection, PANTRY_MOVEMENT_NSID);
   assert.equal((await cachedRecords(inner, prodAlice)).length, 3, 'cache write landed');
   assert.equal(byId((await repo.loadView()).data.items, OATS_KEY).quantity, 3);
+});
+
+test('onLocalWrite fires once per durably enqueued shared write across pantry, pick, batch, and seed paths', async () => {
+  const store = new InMemoryKeyValueStore();
+  let now = 1_300_000;
+  let writes = 0;
+  const repo = makeRepo(store, {
+    now: () => now,
+    onLocalWrite: () => {
+      writes += 1;
+    }
+  });
+
+  unwrap(await repo.createItem({ name: 'Oats', barcode: '4006381333931' }, 2, 'scan'));
+  assert.equal(writes, 1, 'createItem notifies once despite enqueuing metadata and movement');
+
+  now += 10;
+  unwrap(await repo.updateItem(OATS_KEY, { name: 'Rolled oats' }));
+  assert.equal(writes, 2);
+
+  now += 10;
+  unwrap(await repo.adjustItem(OATS_KEY, 1));
+  assert.equal(writes, 3);
+
+  const movement = (await repo.loadView()).data.movements.find((entry) => !entry.undone);
+  assert.ok(movement);
+  now += 10;
+  unwrap(await repo.undoMovement(movement.id));
+  assert.equal(writes, 4);
+
+  now += 10;
+  unwrap(await repo.toggleShoppingPick(OATS_KEY));
+  assert.equal(writes, 5);
+
+  now += 10;
+  unwrap(await repo.clearShoppingPicks());
+  assert.equal(writes, 6);
+
+  now += 10;
+  unwrap(await repo.clearShoppingPicks());
+  assert.equal(writes, 6, 'clearing an empty pick list is a no-op and does not notify');
+
+  unwrap(await repo.updateItem(RICE_KEY, { name: 'Missing item' }));
+  assert.equal(writes, 6, 'no-op updates do not notify');
+
+  const invalid = await repo.toggleShoppingPick('not-an-item-key');
+  assert.equal(invalid.ok, false);
+  assert.equal(writes, 6, 'validation failures do not notify');
+
+  now += 10;
+  unwrap(await repo.applyScanQueue([queuedScan('96385074', 'Corn', 2)], 'batch-notify-1'));
+  assert.equal(writes, 7, 'new scan batch operations notify once');
+  now += 10;
+  const repeatedBatch = unwrap(await repo.applyScanQueue([queuedScan('96385074', 'Corn', 2)], 'batch-notify-1'));
+  assert.equal(repeatedBatch.applied, false);
+  assert.equal(writes, 7, 'an already-durable scan batch retry enqueues nothing and does not notify');
+
+  now += 10;
+  const seedPlan = buildSeedPlan(
+    [{ name: 'Rice', barcode: '036000291452', brand: '', size: '', image: '', quantity: 1, lowThreshold: 0 }],
+    { mode: 'seed', operationId: 'seed-notify-1', now: () => now, random: fixedRandom(4) }
+  );
+  unwrap(await repo.applySeedPlan(() => seedPlan));
+  assert.equal(writes, 8, 'new seed operations notify once');
+  now += 10;
+  const repeatedSeed = unwrap(await repo.applySeedPlan(() => seedPlan));
+  assert.equal(repeatedSeed.alreadyApplied, true);
+  assert.equal(writes, 8, 'an already-applied seed enqueues nothing and does not notify');
+
+  now += 10;
+  unwrap(await repo.deleteItem(OATS_KEY));
+  assert.equal(writes, 9);
+});
+
+test('onLocalWrite is not called when enqueue fails and a throwing observer cannot break a write', async () => {
+  const seed = new InMemoryKeyValueStore();
+  await putCached(seed, prodAlice, ALICE, OATS_KEY, itemWire({ updatedAt: 1_000 }));
+  const failing = new FailingStore((key) => key.startsWith(outboxPrefix(prodAlice)));
+  for (const [key, value] of await keysAndValues(seed, cachePrefix(prodAlice))) {
+    await failing.put(key, value);
+  }
+  let writes = 0;
+  const failingRepo = makeRepo(failing, {
+    now: () => 1_310_000,
+    onLocalWrite: () => {
+      writes += 1;
+    }
+  });
+  const adjust = await failingRepo.adjustItem(OATS_KEY, 1);
+  assert.equal(adjust.ok, false);
+  assert.equal(writes, 0, 'failed enqueue never notifies');
+
+  const store = new InMemoryKeyValueStore();
+  const throwingRepo = makeRepo(store, {
+    now: () => 1_320_000,
+    onLocalWrite: () => {
+      throw new Error('observer failed');
+    }
+  });
+  const created = unwrap(await throwingRepo.createItem({ name: 'Rice', barcode: '036000291452' }, 1));
+  assert.equal(created.item.name, 'Rice');
 });
 
 async function keysAndValues(store: KeyValueStore, prefix: string): Promise<Array<[string, string]>> {
