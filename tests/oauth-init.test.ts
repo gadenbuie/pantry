@@ -7,8 +7,12 @@ import {
   createLaunchAuthInit,
   detectOAuthCallback,
   getAppLaunchAuth,
+  isRetryableRestoreError,
   readSavedAuthDid,
+  readSavedSignInIdentifier,
+  restoreRetryDelayMs,
   saveAuthDid,
+  saveSignInIdentifier,
   startAppLaunchAuth,
   stripOAuthCallbackUrl,
   type AuthStorageLike,
@@ -452,6 +456,79 @@ test('transient restore failures can retry from the saved DID when back online',
   assert.equal(configHandle.getState().did, DID);
   assert.equal(configStorage.map.get(STORAGE_KEYS.authSession), DID);
   assert.equal(await configHandle.retryRestore(), null, 'config failures wait for setup repair');
+});
+
+test('unexpected restore failures keep the saved DID and can retry without re-entering the account', async () => {
+  const storage = createStorage({ [STORAGE_KEYS.authSession]: DID });
+  const service = new FakeAuthService();
+  service.restoreError = new Error('identity resolver hiccup');
+  const ctx = createContext();
+  const handle = createLaunchAuthInit({
+    location: ctx.location,
+    history: ctx.history,
+    storage: storage.storage,
+    service
+  });
+  const failed = await handle.ready;
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error?.kind, 'unexpected');
+  assert.equal(handle.getState().did, DID);
+  assert.equal(storage.map.get(STORAGE_KEYS.authSession), DID);
+  assert.equal(isRetryableRestoreError(failed.error), true);
+
+  service.restoreError = null;
+  const retried = await handle.retryRestore();
+  assert.equal(retried?.status, 'signed-in');
+  assert.equal(retried?.session?.did, DID);
+  assert.equal(service.calls.filter((call) => call.method === 'restore').length, 2);
+});
+
+test('restore retry backoff is bounded and failures stay non-retryable for session/config errors', () => {
+  assert.equal(restoreRetryDelayMs(0), 1500);
+  assert.equal(restoreRetryDelayMs(4), 60000);
+  assert.equal(restoreRetryDelayMs(5), null);
+  assert.equal(restoreRetryDelayMs(-1), null);
+  assert.equal(restoreRetryDelayMs(Number.NaN), null);
+
+  const sessionError = new AuthError({
+    kind: 'session',
+    code: 'invalid_grant',
+    expectedSession: true,
+    message: 'Session expired'
+  });
+  const configError = new AuthError({
+    kind: 'config',
+    code: 'missing_pantry_scope',
+    message: 'Missing scope'
+  });
+  const transientError = new AuthError({
+    kind: 'transient',
+    code: 'http_503',
+    retryable: true,
+    message: 'Unavailable'
+  });
+  assert.equal(isRetryableRestoreError(sessionError), false);
+  assert.equal(isRetryableRestoreError(configError), false);
+  assert.equal(isRetryableRestoreError(transientError), true);
+  assert.equal(isRetryableRestoreError(null), false);
+});
+
+test('last sign-in identifier is remembered for prefill and validated', () => {
+  const storage = createStorage();
+  assert.equal(readSavedSignInIdentifier(storage.storage), null);
+  assert.equal(saveSignInIdentifier('alice.bsky.social', storage.storage), true);
+  assert.equal(readSavedSignInIdentifier(storage.storage), 'alice.bsky.social');
+  assert.equal(saveSignInIdentifier('  bob.bsky.social  ', storage.storage), false);
+  assert.equal(saveSignInIdentifier('did:plc:abc123', storage.storage), true);
+  assert.equal(readSavedSignInIdentifier(storage.storage), 'did:plc:abc123');
+  assert.equal(saveSignInIdentifier('has spaces', storage.storage), false);
+  assert.equal(saveSignInIdentifier('', storage.storage), false);
+  assert.equal(readSavedSignInIdentifier(storage.storage), 'did:plc:abc123');
+
+  storage.storage.setItem(STORAGE_KEYS.lastAccount, '  carol.bsky.social  ');
+  assert.equal(readSavedSignInIdentifier(storage.storage), 'carol.bsky.social');
+  storage.storage.setItem(STORAGE_KEYS.lastAccount, 'bad handle');
+  assert.equal(readSavedSignInIdentifier(storage.storage), null);
 });
 
 test('callback and restore sessions without the Pantry Space scope fail as config and clear the DID marker', async () => {

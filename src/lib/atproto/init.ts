@@ -249,6 +249,73 @@ export function clearSavedAuthDid(
   }
 }
 
+function isValidSignInIdentifier(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 512 &&
+    !/\s/.test(value)
+  );
+}
+
+/**
+ * Remember the handle or DID the user last typed for sign-in so re-auth can
+ * prefill the form after a session expires. This is display-only; it never
+ * restores a session or counts as being signed in.
+ */
+export function readSavedSignInIdentifier(
+  storage: AuthStorageLike | null | undefined = defaultStorage()
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(STORAGE_KEYS.lastAccount);
+    if (raw === null) return null;
+    const value = raw.trim();
+    return isValidSignInIdentifier(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the last sign-in handle or DID for prefilling a future sign-in. */
+export function saveSignInIdentifier(
+  identifier: string,
+  storage: AuthStorageLike | null | undefined = defaultStorage()
+): boolean {
+  if (!storage || !isValidSignInIdentifier(identifier)) return false;
+  try {
+    storage.setItem(STORAGE_KEYS.lastAccount, identifier);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Bounded backoff delays for automatic launch-restore retries after failure. */
+export const RESTORE_RETRY_DELAYS_MS = [1500, 5000, 15000, 30000, 60000] as const;
+
+/**
+ * Delay before the next automatic restore retry, or null once the bounded
+ * attempts are exhausted (foreground/online events still trigger a fresh try).
+ */
+export function restoreRetryDelayMs(attempt: number): number | null {
+  if (!Number.isFinite(attempt) || attempt < 0) return null;
+  const index = Math.floor(attempt);
+  return index < RESTORE_RETRY_DELAYS_MS.length ? RESTORE_RETRY_DELAYS_MS[index] : null;
+}
+
+/**
+ * Whether a failed launch restore can be retried from the saved DID without
+ * prompting for a new sign-in. Session and config failures need user action.
+ */
+export function isRetryableRestoreError(error: AuthError | null | undefined): boolean {
+  if (!error) return false;
+  if (error.kind === 'session' || error.kind === 'config' || error.kind === 'callback') {
+    return false;
+  }
+  return error.kind === 'transient' || error.retryable === true || error.kind === 'unexpected';
+}
+
 function logAuthFailure(
   logger: (entry: LaunchAuthLogEntry) => void,
   event: LaunchAuthLogEntry['event'],
@@ -403,11 +470,10 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
       } catch (error) {
         const normalized = normalizeAuthError(error);
         if (normalized.kind === 'session') clearSavedAuthDid(storage);
-        // A transient or config restore failure keeps the saved DID marker and
-        // identity so the coordinator can pause in local view and retry on
-        // reconnect instead of collapsing to a permanent signed-out state.
-        const keepDid =
-          normalized.kind === 'transient' || normalized.kind === 'config' ? savedDid : null;
+        // Every non-session restore failure keeps the saved DID marker and
+        // identity so the coordinator can pause in local view and retry
+        // automatically instead of collapsing to a permanent signed-out state.
+        const keepDid = normalized.kind === 'session' ? null : savedDid;
         return failedResult('restore', normalized, keepDid);
       }
     })();
@@ -440,7 +506,7 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
   async function retryRestore(): Promise<LaunchAuthResult | null> {
     if (state.phase !== 'failed' || state.source !== 'restore') return null;
     const error = state.error;
-    if (!error || !(error.kind === 'transient' || error.retryable === true)) return null;
+    if (!isRetryableRestoreError(error)) return null;
     const did = state.did ?? readSavedAuthDid(storage) ?? savedDid;
     if (!did) return null;
     if (retryPromise) return retryPromise;
@@ -459,8 +525,7 @@ export function createLaunchAuthInit(options: LaunchAuthOptions = {}): LaunchAut
         if (epoch !== sessionEpoch) {
           return { status: 'local-only', source: null, session: null, error: null };
         }
-        const keepDid =
-          normalized.kind === 'transient' || normalized.kind === 'config' ? did : null;
+        const keepDid = normalized.kind === 'session' ? null : did;
         return failedResult('restore', normalized, keepDid);
       } finally {
         retryPromise = null;

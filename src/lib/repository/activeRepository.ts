@@ -345,6 +345,7 @@ function launchAuthErrorKind(kind: string | undefined): HouseholdSyncErrorKind {
     case 'transient':
     case 'rate-limit':
     case 'offline':
+    case 'unexpected':
       return 'transient';
     case 'config':
       return 'config';
@@ -834,7 +835,7 @@ export function createActiveRepository(
             ? 'Sign-in did not grant the Pantry household Space permission.'
             : 'Household sync setup needs attention. Your local pantry is still on this device.'
           : kind === 'transient' || kind === 'offline'
-            ? 'Household sync couldn’t restore right now. Your local pantry is still on this device and sync will retry when you’re back online.'
+            ? 'Household sync couldn’t restore right now. Your local pantry is still on this device and sync will retry automatically.'
             : 'Household sync couldn’t restore right now. Your local pantry is still on this device.';
       // Transient/offline restore keeps the intended signed-in identity and
       // local view paused; only auth/session failures settle signed-out.

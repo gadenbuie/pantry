@@ -14,6 +14,9 @@
   import { activeRepository } from './lib/repository/activeRepository';
   import {
     getAppLaunchAuth,
+    isRetryableRestoreError,
+    readSavedSignInIdentifier,
+    restoreRetryDelayMs,
     startAppLaunchAuth,
     type LaunchAuthHandle,
     type LaunchAuthState
@@ -70,6 +73,9 @@
   };
   let authService: AuthSessionService | null = null;
   let spaceService: SpaceService | null = null;
+  let savedSignInIdentifier: string | null = null;
+  let restoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let restoreRetryAttempt = 0;
   let syncStatus: ActiveRepositoryStatus = activeRepository.getStatus();
   let appSyncTriggers: AppSyncTriggers | null = null;
   let syncSnapshot: HouseholdSyncSnapshot = { ...LOCAL_ONLY_HOUSEHOLD_SYNC };
@@ -101,7 +107,8 @@
     syncStatus.accountDid ??
     syncSnapshot.accountDid ??
     authState.session?.did ??
-    authState.did;
+    authState.did ??
+    savedSignInIdentifier;
 
   function currentInviteUiState(): StartupInviteUiState {
     return { settingsOpen, joinOpen, joinInviteHref };
@@ -119,6 +126,47 @@
 
   function handleJoinClosed(): void {
     applyInviteUiState(setJoinOpenUiState(currentInviteUiState(), false));
+  }
+
+  function clearRestoreRetry(): void {
+    if (restoreRetryTimer !== null) {
+      clearTimeout(restoreRetryTimer);
+      restoreRetryTimer = null;
+    }
+  }
+
+  function scheduleRestoreRetry(state: LaunchAuthState): void {
+    if (
+      state.phase === 'failed' &&
+      state.source === 'restore' &&
+      isRetryableRestoreError(state.error)
+    ) {
+      if (restoreRetryTimer !== null) return;
+      const delay = restoreRetryDelayMs(restoreRetryAttempt);
+      if (delay === null) return;
+      restoreRetryAttempt += 1;
+      restoreRetryTimer = setTimeout(() => {
+        restoreRetryTimer = null;
+        void appWiring.retryFailedRestore();
+      }, delay);
+      return;
+    }
+    if (state.phase !== 'failed') restoreRetryAttempt = 0;
+    if (state.phase !== 'initializing') clearRestoreRetry();
+  }
+
+  function retryRestoreNow(): void {
+    const state = launchAuthHandle?.getState() ?? authState;
+    if (
+      state.phase !== 'failed' ||
+      state.source !== 'restore' ||
+      !isRetryableRestoreError(state.error)
+    ) {
+      return;
+    }
+    restoreRetryAttempt = 0;
+    clearRestoreRetry();
+    void appWiring.retryFailedRestore();
   }
 
   function ensureSettingsServices(): AuthSessionService {
@@ -149,6 +197,7 @@
     const handle = getAppLaunchAuth() ?? startAppLaunchAuth();
     launchAuthHandle = handle;
     launchAuthReady = handle.ready;
+    savedSignInIdentifier = readSavedSignInIdentifier();
     launchStartupInvite({
       locationHref: initialHref,
       handle,
@@ -183,18 +232,32 @@
     });
     const unsubscribeAuth = handle.subscribe((state) => {
       authState = state;
+      scheduleRestoreRetry(state);
       void appWiring.applyAuthState(state);
     });
     const unsubscribeStatus = activeRepository.status.subscribe((status) => {
       syncStatus = status;
     });
     const handleOnline = () => {
-      void appWiring.retryFailedRestore();
+      retryRestoreNow();
       void appWiring.reconnectHouseholdSpace();
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') retryRestoreNow();
+    };
+    const handleForeground = () => {
+      retryRestoreNow();
+    };
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleForeground);
+    window.addEventListener('pageshow', handleForeground);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleForeground);
+      window.removeEventListener('pageshow', handleForeground);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearRestoreRetry();
       unsubscribeAuth();
       unsubscribeStatus();
       unsubscribeSnapshot();

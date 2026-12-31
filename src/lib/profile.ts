@@ -19,6 +19,7 @@ export function storageKeysForProfile(profile: DataProfile) {
     scanQueue: `${prefix}-scan-queue-v1`,
     shoppingList: `${prefix}-shopping-list-v1`,
     authSession: `${prefix}-atproto-auth-v1`,
+    lastAccount: `${prefix}-last-account-v1`,
     householdSpace: `${prefix}-household-space-v1`,
     installPromptDismissed: `${prefix}-install-prompt-dismissed-v1`
   };

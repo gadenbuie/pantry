@@ -9,6 +9,7 @@ import type { JoinApprovalContext } from './atproto/invite.ts';
 import {
   clearSavedAuthDid,
   saveAuthDid,
+  saveSignInIdentifier,
   type LaunchAuthHandle,
   type LaunchAuthSource,
   type LaunchAuthState
@@ -69,6 +70,7 @@ export interface AppWiringOptions {
   getAuthState?: () => LaunchAuthState;
   clearSavedAuth?: () => void;
   saveAuth?: (did: string) => void | boolean;
+  saveSignIn?: (identifier: string) => void | boolean;
   recoverSharedAuth?: (options: SharedAuthRecoveryOptions) => Promise<void>;
   /** Lazily provides the Space service used to rediscover an existing Space. */
   ensureSpaceService?: () => SpaceService | null;
@@ -138,6 +140,8 @@ function knownAccountDid(
 export function createAppWiring(options: AppWiringOptions): AppWiring {
   const clearMarker = options.clearSavedAuth ?? (() => clearSavedAuthDid());
   const saveMarker = options.saveAuth ?? ((did: string) => saveAuthDid(did));
+  const saveIdentifier =
+    options.saveSignIn ?? ((identifier: string) => saveSignInIdentifier(identifier));
   const recover = options.recoverSharedAuth ?? recoverSharedSyncAuth;
   let applyQueue: Promise<unknown> = Promise.resolve();
   let reconnectPromise: Promise<boolean> | null = null;
@@ -282,6 +286,11 @@ export function createAppWiring(options: AppWiringOptions): AppWiring {
 
   async function signIn(identifier: string): Promise<void> {
     const value = normalizeSignInIdentifier(identifier);
+    try {
+      saveIdentifier(value);
+    } catch {
+      // Remembering the handle for prefill is best-effort.
+    }
     const auth = options.ensureAuthService();
     const status = options.repository.getStatus();
     const snapshot = currentSnapshot();

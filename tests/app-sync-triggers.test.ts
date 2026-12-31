@@ -25,7 +25,8 @@ import {
 import { createAppWiring, type AppWiringRepository } from '../src/lib/appWiring.ts';
 import {
   createLaunchAuthInit,
-  readSavedAuthDid
+  readSavedAuthDid,
+  readSavedSignInIdentifier
 } from '../src/lib/atproto/init.ts';
 import type { LaunchAuthHandle, LaunchAuthState } from '../src/lib/atproto/init.ts';
 import { createLocalPantryRepository } from '../src/lib/repository/localPantryRepository.ts';
@@ -1778,10 +1779,12 @@ test('standalone authority sign-in starts OAuth and failed redirects clear stale
     await assert.rejects(() => wiring.signIn('   '), /Enter your AT Protocol handle or DID/);
     await assert.rejects(() => wiring.signIn('alice bsky'), /without spaces/);
     assert.deepEqual(auth.calls, []);
+    assert.equal(readSavedSignInIdentifier(env.localStorage), null);
 
     auth.signInError = new Error('aborted redirect');
     await assert.rejects(() => wiring.signIn('alice.bsky.social'), /aborted redirect/);
     assert.deepEqual(auth.calls, ['signIn:alice.bsky.social']);
+    assert.equal(readSavedSignInIdentifier(env.localStorage), 'alice.bsky.social');
     assert.equal(handle.getState().phase, 'local-only');
     assert.equal(handle.getState().session, null);
     assert.equal(handle.getState().did, null);
@@ -1921,6 +1924,13 @@ test('App wires shared triggers, wiring controller, Settings hooks, and keeps sc
   assert.match(app, /formatLastSync\(syncSnapshot\.lastSyncAt\)/);
   assert.match(app, /Household sync issue/);
   assert.match(app, /appWiring\.retryFailedRestore\(\)/);
+  assert.match(app, /scheduleRestoreRetry\(state\)/);
+  assert.match(app, /isRetryableRestoreError\(state\.error\)/);
+  assert.match(app, /addEventListener\('visibilitychange', handleVisibility\)/);
+  assert.match(app, /addEventListener\('focus', handleForeground\)/);
+  assert.match(app, /addEventListener\('pageshow', handleForeground\)/);
+  assert.match(app, /readSavedSignInIdentifier\(\)/);
+  assert.match(app, /savedSignInIdentifier/);
   assert.match(app, /appWiring\.applyAuthState\(state\)/);
   assert.match(app, /<ScannerView initialMode=\{scanMode\} onExit=\{\(\) => \(scanMode = null\)\} \/>/);
   assert.match(app, /\{#if scanMode\}/);

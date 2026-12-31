@@ -301,7 +301,7 @@ export function describeHouseholdSyncStatus(
         badge: 'Sync issue',
         tone: 'error',
         headline: 'Couldn’t restore household sync',
-        detail: 'Your local pantry still works. Sync will retry when you’re back online.',
+        detail: 'Your local pantry still works. Sync will retry automatically.',
         showRefresh: false,
         canRefresh: false,
         needsSignIn: false
